@@ -120,7 +120,7 @@ npm run build
 ### Endpoint Detail & Live Request Inspector
 ![Endpoint Detail](docs/endpoint-detail.png)
 
-### Dashboard (with Error / Retry State)
+### Dashboard (Endpoints List)
 ![Dashboard](docs/dashboard.png)
 
 ### Quick CLI Demonstration
