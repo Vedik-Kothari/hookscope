@@ -36,6 +36,14 @@ export async function clearCaptures(id) {
   });
 }
 
+export async function replayRequest(id, targetUrl) {
+  const data = await apiRequest(`/api/requests/${id}/replay`, {
+    method: 'POST',
+    body: JSON.stringify({ targetUrl }),
+  });
+  return data.replay;
+}
+
 export function getHookUrl(token) {
   return `${API_BASE}/hook/${token}`;
 }

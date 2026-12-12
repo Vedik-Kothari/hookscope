@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { replayRequest } from '../api/endpoints';
 import MethodBadge from './MethodBadge';
 import JsonTree from './JsonTree';
 
@@ -35,6 +37,26 @@ function KeyValueTable({ data, emptyText }) {
 export default function RequestDetail({ request }) {
   const [bodyMode, setBodyMode] = useState('tree');
   const [copiedBody, setCopiedBody] = useState(false);
+  const [targetUrl, setTargetUrl] = useState('');
+  const [replayResult, setReplayResult] = useState(null);
+  const [replayError, setReplayError] = useState('');
+
+  useEffect(() => {
+    setReplayResult(null);
+    setReplayError('');
+  }, [request?._id]);
+
+  const replayMutation = useMutation({
+    mutationFn: ({ id, url }) => replayRequest(id, url),
+    onSuccess: (data) => {
+      setReplayError('');
+      setReplayResult(data);
+    },
+    onError: (err) => {
+      setReplayResult(null);
+      setReplayError(err.message || 'Replay failed');
+    },
+  });
 
   if (!request) {
     return (
@@ -43,6 +65,17 @@ export default function RequestDetail({ request }) {
       </div>
     );
   }
+
+  const handleReplay = (e) => {
+    e.preventDefault();
+    const trimmed = targetUrl.trim();
+    if (!trimmed) {
+      setReplayError('Enter a target http/https URL.');
+      return;
+    }
+    setReplayError('');
+    replayMutation.mutate({ id: request._id, url: trimmed });
+  };
 
   const hasParsedJson = request.bodyParsed !== undefined;
   const formattedTimestamp = new Date(request.createdAt).toLocaleString();
@@ -74,6 +107,40 @@ export default function RequestDetail({ request }) {
           {request.ip && <span>IP: {request.ip}</span>}
         </div>
       </div>
+
+      <section className="detail-section">
+        <h3>Replay Request</h3>
+        <form className="replay-form" onSubmit={handleReplay}>
+          <input
+            type="text"
+            value={targetUrl}
+            onChange={(e) => setTargetUrl(e.target.value)}
+            placeholder="https://example.com/webhook"
+            aria-label="Replay target URL"
+          />
+          <button
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={replayMutation.isPending}
+          >
+            {replayMutation.isPending ? 'Replaying...' : 'Replay'}
+          </button>
+        </form>
+        {replayError && <p className="error-text">{replayError}</p>}
+        {replayResult && (
+          <div className="replay-result">
+            <div className="replay-result-meta">
+              <span className="mono">
+                Status: {replayResult.status} {replayResult.statusText}
+              </span>
+              <span className="muted-text">{replayResult.durationMs} ms</span>
+            </div>
+            {replayResult.body && (
+              <pre className="raw-body mono">{replayResult.body}</pre>
+            )}
+          </div>
+        )}
+      </section>
 
       <section className="detail-section">
         <h3>Query Parameters</h3>

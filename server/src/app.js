@@ -3,6 +3,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const env = require('./config/env');
 const endpointsRoutes = require('./routes/endpoints.routes');
+const requestsRoutes = require('./routes/requests.routes');
 const streamRoutes = require('./routes/stream.routes');
 const captureRoutes = require('./routes/capture.routes');
 const { apiLimiter } = require('./middleware/rateLimiter');
@@ -32,6 +33,7 @@ app.use(
 app.use('/api', apiLimiter, express.json({ limit: '100kb' }));
 app.use('/api/endpoints/:id/stream', streamRoutes);
 app.use('/api/endpoints', endpointsRoutes);
+app.use('/api/requests', requestsRoutes);
 app.use('/hook', captureRoutes);
 
 app.use((req, res, next) => {

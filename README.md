@@ -10,6 +10,7 @@ HookScope is a full-stack MERN webhook inspector (RequestBin-style) with live Se
 - Live request stream via Server-Sent Events (`EventSource`) with `25s` heartbeats, `Live` / `Reconnecting` status indicator, and `_id`-based deduplication against React Query data
 - Cursor pagination (`?limit`, `?before`), method filtering (`?method`), and text search (`?q`)
 - Collapsible JSON tree viewer alongside raw body, query parameters table, and headers table
+- SSRF-protected request replay (`POST /api/requests/:id/replay`) with DNS pre-resolution checks, private/loopback/link-local IP blocking, no redirects, and a 5s timeout
 - Automatic 24-hour TTL expiration and 200-request retention cap per endpoint
 - Security & throttling: `helmet`, `cors` restricted to `CLIENT_ORIGIN`, Zod input validation, central `{ error: { code, message } }` error handling, and `express-rate-limit` (`60 req/min` per IP+token on `/hook/*`, `300 req/min` per IP on `/api/*`)
 
@@ -30,9 +31,9 @@ hookscope/
 │   │   ├── config/          # env.js, db.js (MongoDB connection)
 │   │   ├── models/          # Endpoint.js, CapturedRequest.js (TTL + compound indexes)
 │   │   ├── middleware/      # ownerId.js, validate.js, rateLimiter.js, errorHandler.js
-│   │   ├── services/        # endpointService.js, captureService.js, sseHub.js
-│   │   ├── controllers/     # endpoints.controller.js, capture.controller.js, stream.controller.js
-│   │   ├── routes/          # endpoints.routes.js, capture.routes.js, stream.routes.js
+│   │   ├── services/        # endpointService.js, captureService.js, replayService.js, sseHub.js
+│   │   ├── controllers/     # endpoints.controller.js, capture.controller.js, requests.controller.js, stream.controller.js
+│   │   ├── routes/          # endpoints.routes.js, requests.routes.js, capture.routes.js, stream.routes.js
 │   │   ├── utils/           # AppError.js, asyncHandler.js
 │   │   ├── app.js           # Express app wiring
 │   │   └── server.js        # HTTP server & graceful shutdown
@@ -158,7 +159,7 @@ By default, Jest uses `mongodb-memory-server`. If the host OS blocks spawning `m
 
 ## API Reference
 
-All `/api/endpoints*` routes require the `x-owner-id` header (`GET /api/endpoints/:id/stream` also accepts `?ownerId=` for browser `EventSource`). Errors use `{ "error": { "code": "...", "message": "..." } }`.
+All `/api/endpoints*` and `/api/requests*` routes require the `x-owner-id` header (`GET /api/endpoints/:id/stream` also accepts `?ownerId=` for browser `EventSource`). Errors use `{ "error": { "code": "...", "message": "..." } }`.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -168,6 +169,7 @@ All `/api/endpoints*` routes require the `x-owner-id` header (`GET /api/endpoint
 | `GET` | `/api/endpoints/:id/requests` | Cursor-paginated captures (`?limit`, `?before`, `?method`, `?q`) |
 | `DELETE` | `/api/endpoints/:id/requests` | Clear all captured requests for an endpoint |
 | `GET` | `/api/endpoints/:id/stream` | SSE stream of new captures (`event: capture`, `25s` `: heartbeat`) |
+| `POST` | `/api/requests/:id/replay` | Replay a captured request to `{ "targetUrl": "..." }` (SSRF-protected, no redirects, 5s timeout) |
 | `ALL` | `/hook/:token` | Capture any HTTP request (`200 {"ok":true}`, `404` unknown token, `413` >1MB) |
 
 ## Known Limitations
