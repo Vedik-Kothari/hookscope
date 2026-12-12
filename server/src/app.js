@@ -1,0 +1,43 @@
+const express = require('express');
+const helmet = require('helmet');
+const cors = require('cors');
+const env = require('./config/env');
+const endpointsRoutes = require('./routes/endpoints.routes');
+const streamRoutes = require('./routes/stream.routes');
+const captureRoutes = require('./routes/capture.routes');
+const { apiLimiter } = require('./middleware/rateLimiter');
+const errorHandler = require('./middleware/errorHandler');
+const AppError = require('./utils/AppError');
+
+const app = express();
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || origin === env.clientOrigin) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'x-owner-id'],
+  })
+);
+
+app.use('/api', apiLimiter, express.json({ limit: '100kb' }));
+app.use('/api/endpoints/:id/stream', streamRoutes);
+app.use('/api/endpoints', endpointsRoutes);
+app.use('/hook', captureRoutes);
+
+app.use((req, res, next) => {
+  next(new AppError(404, 'NOT_FOUND', 'Route not found'));
+});
+
+app.use(errorHandler);
+
+module.exports = app;
