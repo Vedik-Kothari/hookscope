@@ -117,7 +117,11 @@ npm run build
 
 ## Demonstration & Screenshots
 
-> **Note:** Add screenshots of the Dashboard (`/`), Endpoint Detail live stream (`/endpoints/:id`), and JSON tree inspector here before final submission (e.g., `![Dashboard](docs/dashboard.png)`).
+### Endpoint Detail & Live Request Inspector
+![Endpoint Detail](docs/endpoint-detail.png)
+
+### Dashboard (with Error / Retry State)
+![Dashboard](docs/dashboard.png)
 
 ### Quick CLI Demonstration
 
