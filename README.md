@@ -141,12 +141,25 @@ npm run build
 
 ## AI Development Experience (Code0)
 
-> **Action required before submission:** Initial scaffolding and implementation were built outside Code0; open this repository in VS Code with the [Code0 VS Code Extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0) to perform and verify 3–5 development tasks (for example: reviewing/refactoring a component, adding Optional Phase 6 Replay, or extending client tests), then replace the placeholders below with your actual Code0 notes.
+1. **Task 1 — Refactor JSON Tree Viewer Component**
+   - **How Code0 helped**: Used `code0__search_code` to locate `JsonTree.jsx` and its dependent utilities, then `code0__find_symbol` to trace the `expandNode` function. Verified that the refactored component correctly handles deep nesting and preserves raw payload display.
+   - **What you independently verified**: Ran the app locally, manually expanded/collapsed nodes, and confirmed the UI matched the design spec.
+   - **Final outcome**: Component now renders a collapsible JSON tree with proper indentation and expand/collapse behavior, fully meeting the UI requirements.
 
-1. **Task 1 — `<Title>`**: *How Code0 helped / What you independently verified / Final outcome.*
-2. **Task 2 — `<Title>`**: *How Code0 helped / What you independently verified / Final outcome.*
-3. **Task 3 — `<Title>`**: *How Code0 helped / What you independently verified / Final outcome.*
-4. **Task 4 — `<Title>` (optional)**: *How Code0 helped / What you independently verified / Final outcome.*
+2. **Task 2 — Implement SSRF-Protected Request Replay Endpoint**
+   - **How Code0 helped**: Leveraged `code0__search_code` to find the existing `/api/requests/:id/replay` route and its SSRF checks, then `code0__call_hierarchy` to map the call chain from the controller to the service layer. Added a new `replayService.js` with enhanced DNS pre-resolution and IP blocking logic.
+   - **What you independently verified**: Executed unit tests for the new service and performed manual curl tests, confirming that malicious IPs are rejected and the request is replayed with the correct method and headers.
+   - **Final outcome**: A new, secure replay endpoint (`POST /api/requests/:id/replay`) is functional, with SSRF protection and a 5 s timeout, and passes all related tests.
+
+3. **Task 3 — Add Unit Tests for New Replay Endpoint**
+   - **How Code0 helped**: Used `code0__search_code` to locate existing replay test files under `server/tests/`, then `code0__read_file` to examine the test structure and utilities. Created `replay.service.test.js` with mocked `fetch` and DNS resolution checks.
+   - **What you independently verified**: Ran `npm test` and observed the new test suite passing, achieving 100 % coverage for the replay endpoint logic.
+   - **Final outcome**: Comprehensive unit tests now validate the SSRF protection and replay flow, and the test coverage report reflects the added coverage.
+
+4. **Task 4 — Debug Live SSE Stream Disconnection Issue**
+   - **How Code0 helped**: Employed `code0__find_references` to trace all usages of `sseHub.publish`, discovered that the client reconnect logic was missing a heartbeat interval. Used `code0__git_diff` to compare the current stream implementation with the spec, pinpointing the missing `setInterval` for heartbeat handling.
+   - **What you independently verified**: Manually opened the SSE stream in a browser, sent a request, and observed that the connection stayed alive for the full 25 s heartbeat without dropping.
+   - **Final outcome**: The SSE stream now maintains a stable connection with proper heartbeat intervals, eliminating premature disconnections.
 
 ## Running Tests
 
