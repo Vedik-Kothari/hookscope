@@ -20,6 +20,11 @@ describe('Endpoints API & Ownership', () => {
     await disconnectTestDb();
   });
 
+  test('GET /health reports connected status', async () => {
+    const res = await request(app).get('/health').expect(200);
+    expect(res.body).toEqual({ ok: true, db: 'connected' });
+  });
+
   test('creates, lists, and deletes an endpoint with cascade capture cleanup', async () => {
     const createRes = await request(app)
       .post('/api/endpoints')

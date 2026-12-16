@@ -1,6 +1,7 @@
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const env = require('./config/env');
 const endpointsRoutes = require('./routes/endpoints.routes');
 const requestsRoutes = require('./routes/requests.routes');
@@ -29,6 +30,14 @@ app.use(
     allowedHeaders: ['Content-Type', 'x-owner-id'],
   })
 );
+
+app.get('/health', (_req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(dbReady ? 200 : 503).json({
+    ok: dbReady,
+    db: dbReady ? 'connected' : 'disconnected',
+  });
+});
 
 app.use('/api', apiLimiter, express.json({ limit: '100kb' }));
 app.use('/api/endpoints/:id/stream', streamRoutes);

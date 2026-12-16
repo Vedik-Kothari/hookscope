@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { clearCaptures, deleteEndpoint, getHookUrl, listCaptures } from '../api/endpoints';
+import {
+  clearCaptures,
+  deleteEndpoint,
+  getHookUrl,
+  listCaptures,
+  sendTestWebhook,
+} from '../api/endpoints';
 import { useCaptureStream } from '../hooks/useCaptureStream';
 import MethodBadge from '../components/MethodBadge';
 import RequestDetail from '../components/RequestDetail';
@@ -24,6 +30,22 @@ function matchesFilters(reqItem, method, q) {
   );
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function formatRelativeTime(iso) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 5) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
 export default function EndpointDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -35,6 +57,8 @@ export default function EndpointDetailPage() {
   const [liveCaptures, setLiveCaptures] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [copiedTarget, setCopiedTarget] = useState(null);
+  const [testError, setTestError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQ(searchInput.trim()), 250);
@@ -44,6 +68,8 @@ export default function EndpointDetailPage() {
   useEffect(() => {
     setLiveCaptures([]);
     setSelectedId(null);
+    setConfirmDelete(false);
+    setTestError('');
   }, [id]);
 
   const capturesQuery = useInfiniteQuery({
@@ -78,6 +104,12 @@ export default function EndpointDetailPage() {
     enabled: !capturesQuery.isError,
     onCapture: handleSseCapture,
     onReconnect: handleSseReconnect,
+  });
+
+  const testMutation = useMutation({
+    mutationFn: (token) => sendTestWebhook(token),
+    onSuccess: () => setTestError(''),
+    onError: (err) => setTestError(err.message || 'Could not send test webhook'),
   });
 
   const clearMutation = useMutation({
@@ -192,6 +224,16 @@ export default function EndpointDetailPage() {
         </div>
 
         <div className="detail-header-actions">
+          {endpoint && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={testMutation.isPending}
+              onClick={() => testMutation.mutate(endpoint.token)}
+            >
+              {testMutation.isPending ? 'Sending...' : 'Send Test Webhook'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -200,16 +242,37 @@ export default function EndpointDetailPage() {
           >
             {clearMutation.isPending ? 'Clearing...' : 'Clear'}
           </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            disabled={deleteMutation.isPending}
-            onClick={() => deleteMutation.mutate()}
-          >
-            {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
-          </button>
+          {confirmDelete ? (
+            <div className="confirm-group">
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate()}
+              >
+                {deleteMutation.isPending ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete
+            </button>
+          )}
         </div>
       </div>
+
+      {testError && <p className="error-text">{testError}</p>}
 
       <section className="card hook-info-card">
         <div className="hook-row">
@@ -217,7 +280,7 @@ export default function EndpointDetailPage() {
           <code className="hook-code mono">{hookUrl}</code>
           <button
             type="button"
-            className="btn btn-primary btn-sm"
+            className="btn btn-secondary btn-sm"
             onClick={() => copyText('url', hookUrl)}
           >
             {copiedTarget === 'url' ? 'Copied!' : 'Copy URL'}
@@ -267,7 +330,19 @@ export default function EndpointDetailPage() {
           {methodFilter || debouncedQ ? (
             <p>No requests match the current filter.</p>
           ) : (
-            <p>Waiting for requests... Send any HTTP request to the Hook URL above to see it live.</p>
+            <>
+              <p>Waiting for requests... Send any HTTP request to the Hook URL above to see it live.</p>
+              {endpoint && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={testMutation.isPending}
+                  onClick={() => testMutation.mutate(endpoint.token)}
+                >
+                  {testMutation.isPending ? 'Sending...' : 'Send Sample Payload Now'}
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -276,6 +351,7 @@ export default function EndpointDetailPage() {
             <ul className="request-list">
               {requests.map((reqItem) => {
                 const isSelected = selectedRequest?._id === reqItem._id;
+                const queryKeys = Object.keys(reqItem.query || {});
                 return (
                   <li key={reqItem._id}>
                     <button
@@ -285,13 +361,24 @@ export default function EndpointDetailPage() {
                     >
                       <div className="request-row-top">
                         <MethodBadge method={reqItem.method} />
-                        <span className="mono request-row-time">
-                          {new Date(reqItem.createdAt).toLocaleTimeString()}
+                        <span
+                          className="mono request-row-time"
+                          title={new Date(reqItem.createdAt).toLocaleString()}
+                        >
+                          {formatRelativeTime(reqItem.createdAt)}
                         </span>
                       </div>
-                      <div className="mono request-row-path">{reqItem.path}</div>
+                      <div className="mono request-row-path">
+                        {reqItem.path}
+                        {queryKeys.length > 0 && (
+                          <span className="query-count-chip">+{queryKeys.length} query</span>
+                        )}
+                      </div>
+                      {reqItem.body && (
+                        <div className="mono request-row-snippet">{reqItem.body}</div>
+                      )}
                       <div className="request-row-meta">
-                        <span>{reqItem.size} B</span>
+                        <span>{formatBytes(reqItem.size || 0)}</span>
                         <span>{reqItem.contentType || 'no content-type'}</span>
                       </div>
                     </button>

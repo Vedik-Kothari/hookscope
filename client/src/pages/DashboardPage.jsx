@@ -7,6 +7,7 @@ export default function DashboardPage() {
   const [name, setName] = useState('');
   const [formError, setFormError] = useState('');
   const [copiedId, setCopiedId] = useState(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const queryClient = useQueryClient();
 
   const endpointsQuery = useQuery({
@@ -29,6 +30,7 @@ export default function DashboardPage() {
   const deleteMutation = useMutation({
     mutationFn: deleteEndpoint,
     onSuccess: () => {
+      setConfirmDeleteId(null);
       queryClient.invalidateQueries({ queryKey: ['endpoints'] });
     },
   });
@@ -62,15 +64,30 @@ export default function DashboardPage() {
 
   return (
     <div className="page-container">
+      <section className="stats-strip">
+        <div className="stat-card">
+          <span className="stat-label">Active Endpoints</span>
+          <strong className="stat-value">{endpoints.length} / 20</strong>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Capture Retention</span>
+          <strong className="stat-value">24h TTL &middot; Latest 200</strong>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Payload &amp; Rate Cap</span>
+          <strong className="stat-value">1 MB &middot; 60 req/min</strong>
+        </div>
+      </section>
+
       <section className="card create-card">
         <div className="create-header">
           <div>
             <h1>Webhook Endpoints</h1>
             <p className="muted-text">
-              Create a unique capture URL and inspect incoming HTTP requests in real time.
+              Create a unique capture URL to inspect, filter, and replay incoming HTTP requests in real time.
             </p>
           </div>
-          <span className="quota-pill">{endpoints.length} / 20 endpoints</span>
+          <span className="quota-pill mono">{name.trim().length} / 60</span>
         </div>
 
         <form className="create-form" onSubmit={handleSubmit}>
@@ -87,7 +104,7 @@ export default function DashboardPage() {
             className="btn btn-primary"
             disabled={createMutation.isPending}
           >
-            {createMutation.isPending ? 'Creating...' : 'Create Endpoint'}
+            {createMutation.isPending ? 'Creating...' : '+ Create Endpoint'}
           </button>
         </form>
         {formError && <p className="error-text">{formError}</p>}
@@ -109,12 +126,14 @@ export default function DashboardPage() {
           </div>
         ) : endpoints.length === 0 ? (
           <div className="state-box">
-            <p>No endpoints yet. Create one above to generate your first webhook URL.</p>
+            <p>No endpoints yet. Create one above to generate your first webhook capture URL.</p>
           </div>
         ) : (
           <div className="endpoint-grid">
             {endpoints.map((ep) => {
               const hookUrl = getHookUrl(ep.token);
+              const isConfirming = confirmDeleteId === ep._id;
+
               return (
                 <article key={ep._id} className="card endpoint-card">
                   <div className="endpoint-card-top">
@@ -130,7 +149,7 @@ export default function DashboardPage() {
 
                   <div className="endpoint-card-actions">
                     <Link to={`/endpoints/${ep._id}`} className="btn btn-primary btn-sm">
-                      Inspect
+                      Inspect Live
                     </Link>
                     <button
                       type="button"
@@ -139,14 +158,33 @@ export default function DashboardPage() {
                     >
                       {copiedId === ep._id ? 'Copied!' : 'Copy URL'}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      disabled={deleteMutation.isPending}
-                      onClick={() => deleteMutation.mutate(ep._id)}
-                    >
-                      Delete
-                    </button>
+                    {isConfirming ? (
+                      <div className="confirm-group">
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={deleteMutation.isPending}
+                          onClick={() => deleteMutation.mutate(ep._id)}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => setConfirmDeleteId(ep._id)}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </article>
               );

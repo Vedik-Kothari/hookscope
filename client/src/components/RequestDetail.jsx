@@ -34,6 +34,12 @@ function KeyValueTable({ data, emptyText }) {
   );
 }
 
+function getStatusClass(status) {
+  if (status >= 200 && status < 300) return 'status-2xx';
+  if (status >= 300 && status < 400) return 'status-3xx';
+  return 'status-err';
+}
+
 export default function RequestDetail({ request }) {
   const [bodyMode, setBodyMode] = useState('tree');
   const [copiedBody, setCopiedBody] = useState(false);
@@ -79,10 +85,12 @@ export default function RequestDetail({ request }) {
 
   const hasParsedJson = request.bodyParsed !== undefined;
   const formattedTimestamp = new Date(request.createdAt).toLocaleString();
+  const queryCount = Object.keys(request.query || {}).length;
+  const headerCount = Object.keys(request.headers || {}).length;
 
   const handleCopyBody = async () => {
     try {
-      const text = hasParsedJson && bodyMode === 'tree'
+      const text = hasParsedJson && bodyMode !== 'raw'
         ? JSON.stringify(request.bodyParsed, null, 2)
         : request.body || '';
       await navigator.clipboard.writeText(text);
@@ -109,13 +117,16 @@ export default function RequestDetail({ request }) {
       </div>
 
       <section className="detail-section">
-        <h3>Replay Request</h3>
+        <div className="section-header">
+          <h3>Replay Request</h3>
+          <span className="muted-text">SSRF-protected (5s timeout, no redirects)</span>
+        </div>
         <form className="replay-form" onSubmit={handleReplay}>
           <input
             type="text"
             value={targetUrl}
             onChange={(e) => setTargetUrl(e.target.value)}
-            placeholder="https://example.com/webhook"
+            placeholder="https://httpbin.org/post"
             aria-label="Replay target URL"
           />
           <button
@@ -130,10 +141,10 @@ export default function RequestDetail({ request }) {
         {replayResult && (
           <div className="replay-result">
             <div className="replay-result-meta">
-              <span className="mono">
-                Status: {replayResult.status} {replayResult.statusText}
+              <span className={`status-pill mono ${getStatusClass(replayResult.status)}`}>
+                {replayResult.status} {replayResult.statusText}
               </span>
-              <span className="muted-text">{replayResult.durationMs} ms</span>
+              <span className="muted-text mono">{replayResult.durationMs} ms</span>
             </div>
             {replayResult.body && (
               <pre className="raw-body mono">{replayResult.body}</pre>
@@ -143,12 +154,12 @@ export default function RequestDetail({ request }) {
       </section>
 
       <section className="detail-section">
-        <h3>Query Parameters</h3>
+        <h3>Query Parameters ({queryCount})</h3>
         <KeyValueTable data={request.query} emptyText="No query parameters" />
       </section>
 
       <section className="detail-section">
-        <h3>Headers</h3>
+        <h3>Headers ({headerCount})</h3>
         <KeyValueTable data={request.headers} emptyText="No headers recorded" />
       </section>
 
@@ -163,7 +174,14 @@ export default function RequestDetail({ request }) {
                   className={bodyMode === 'tree' ? 'active' : ''}
                   onClick={() => setBodyMode('tree')}
                 >
-                  JSON Tree
+                  Tree
+                </button>
+                <button
+                  type="button"
+                  className={bodyMode === 'pretty' ? 'active' : ''}
+                  onClick={() => setBodyMode('pretty')}
+                >
+                  Pretty
                 </button>
                 <button
                   type="button"
@@ -186,6 +204,8 @@ export default function RequestDetail({ request }) {
           <p className="muted-text">(empty body)</p>
         ) : hasParsedJson && bodyMode === 'tree' ? (
           <JsonTree data={request.bodyParsed} />
+        ) : hasParsedJson && bodyMode === 'pretty' ? (
+          <pre className="raw-body mono">{JSON.stringify(request.bodyParsed, null, 2)}</pre>
         ) : (
           <pre className="raw-body mono">{request.body}</pre>
         )}

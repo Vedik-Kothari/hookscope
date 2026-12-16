@@ -9,7 +9,8 @@ HookScope is a full-stack MERN webhook inspector (RequestBin-style) with live Se
 - Automatically parse valid JSON payloads into `bodyParsed` while preserving raw `body` for form-urlencoded, plain text, malformed JSON, or binary payloads
 - Live request stream via Server-Sent Events (`EventSource`) with `25s` heartbeats, `Live` / `Reconnecting` status indicator, and `_id`-based deduplication against React Query data
 - Cursor pagination (`?limit`, `?before`), method filtering (`?method`), and text search (`?q`)
-- Collapsible JSON tree viewer alongside raw body, query parameters table, and headers table
+- Collapsible JSON tree viewer alongside pretty JSON and raw body views, query parameters table, and headers table
+- Built-in **Send Test Webhook** button and copyable `curl` snippet for instant live testing without leaving the UI
 - SSRF-protected request replay (`POST /api/requests/:id/replay`) with DNS pre-resolution checks, private/loopback/link-local IP blocking, no redirects, and a 5s timeout
 - Automatic 24-hour TTL expiration and 200-request retention cap per endpoint
 - Security & throttling: `helmet`, `cors` restricted to `CLIENT_ORIGIN`, Zod input validation, central `{ error: { code, message } }` error handling, and `express-rate-limit` (`60 req/min` per IP+token on `/hook/*`, `300 req/min` per IP on `/api/*`)
@@ -188,6 +189,7 @@ All `/api/endpoints*` and `/api/requests*` routes require the `x-owner-id` heade
 | `GET` | `/api/endpoints/:id/stream` | SSE stream of new captures (`event: capture`, `25s` `: heartbeat`) |
 | `POST` | `/api/requests/:id/replay` | Replay a captured request to `{ "targetUrl": "..." }` (SSRF-protected, no redirects, 5s timeout) |
 | `ALL` | `/hook/:token` | Capture any HTTP request (`200 {"ok":true}`, `404` unknown token, `413` >1MB) |
+| `GET` | `/health` | Service and MongoDB readiness check (`200` connected, `503` disconnected) |
 
 ## Known Limitations
 

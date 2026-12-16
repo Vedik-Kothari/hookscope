@@ -44,6 +44,29 @@ export async function replayRequest(id, targetUrl) {
   return data.replay;
 }
 
+export async function sendTestWebhook(token) {
+  const response = await fetch(`${getHookUrl(token)}?source=playground`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      event: 'invoice.paid',
+      source: 'hookscope-playground',
+      sentAt: new Date().toISOString(),
+      data: {
+        invoiceId: `inv_${Math.random().toString(36).slice(2, 8)}`,
+        amount: 4900,
+        currency: 'usd',
+        paid: true,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Test webhook failed (${response.status})`);
+  }
+  return response.json();
+}
+
 export function getHookUrl(token) {
   return `${API_BASE}/hook/${token}`;
 }
