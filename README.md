@@ -118,11 +118,17 @@ npm run build
 
 ## Demonstration & Screenshots
 
-### Endpoint Detail & Live Request Inspector
-![Endpoint Detail](docs/endpoint-detail.png)
+### Webhook Workspace Dashboard & KPI Overview
+![Webhook Workspace Dashboard](docs/dashboard.jpg)
 
-### Dashboard (Endpoints List)
-![Dashboard](docs/dashboard.png)
+### Multi-Endpoint Management & Workflow Guide
+![Multi-Endpoint Management](docs/endpoints-grid.jpg)
+
+### Live SSE Request Inspector & Collapsible JSON Viewer
+![Live SSE Request Inspector](docs/endpoint-inspector.jpg)
+
+### Endpoint Empty State & One-Click Test Playground
+![Endpoint Empty State](docs/endpoint-empty-state.png)
 
 ### Quick CLI Demonstration
 
