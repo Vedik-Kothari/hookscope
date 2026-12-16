@@ -44,21 +44,67 @@ export async function replayRequest(id, targetUrl) {
   return data.replay;
 }
 
-export async function sendTestWebhook(token) {
-  const response = await fetch(`${getHookUrl(token)}?source=playground`, {
+export async function fetchHealth() {
+  const response = await fetch(`${API_BASE}/health`);
+  if (!response.ok) {
+    throw new Error('Backend offline');
+  }
+  return response.json();
+}
+
+export const TEST_WEBHOOK_PRESETS = {
+  invoice: {
+    label: 'POST · invoice.paid (JSON)',
     method: 'POST',
+    query: '?source=playground&env=prod',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      event: 'invoice.paid',
-      source: 'hookscope-playground',
-      sentAt: new Date().toISOString(),
-      data: {
-        invoiceId: `inv_${Math.random().toString(36).slice(2, 8)}`,
-        amount: 4900,
-        currency: 'usd',
-        paid: true,
-      },
-    }),
+    body: () =>
+      JSON.stringify({
+        event: 'invoice.paid',
+        source: 'hookscope-playground',
+        sentAt: new Date().toISOString(),
+        data: {
+          invoiceId: `inv_${Math.random().toString(36).slice(2, 8)}`,
+          amount: 4900,
+          currency: 'usd',
+          paid: true,
+        },
+      }),
+  },
+  userPut: {
+    label: 'PUT · user.updated (JSON)',
+    method: 'PUT',
+    query: '?version=2',
+    headers: { 'Content-Type': 'application/json' },
+    body: () =>
+      JSON.stringify({
+        event: 'user.updated',
+        userId: `usr_${Math.random().toString(36).slice(2, 8)}`,
+        changes: { plan: 'pro', seats: 5 },
+      }),
+  },
+  form: {
+    label: 'POST · form-urlencoded',
+    method: 'POST',
+    query: '',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: () => `event=lead.captured&email=dev%40hookscope.io&plan=team`,
+  },
+  pingGet: {
+    label: 'GET · status.ping',
+    method: 'GET',
+    query: '?check=alive&region=ap-south-1',
+    headers: {},
+    body: () => undefined,
+  },
+};
+
+export async function sendTestWebhook(token, presetKey = 'invoice') {
+  const preset = TEST_WEBHOOK_PRESETS[presetKey] || TEST_WEBHOOK_PRESETS.invoice;
+  const response = await fetch(`${getHookUrl(token)}${preset.query}`, {
+    method: preset.method,
+    headers: preset.headers,
+    body: preset.body(),
   });
 
   if (!response.ok) {

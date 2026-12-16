@@ -7,12 +7,13 @@ import {
   getHookUrl,
   listCaptures,
   sendTestWebhook,
+  TEST_WEBHOOK_PRESETS,
 } from '../api/endpoints';
 import { useCaptureStream } from '../hooks/useCaptureStream';
 import MethodBadge from '../components/MethodBadge';
 import RequestDetail from '../components/RequestDetail';
 
-const METHOD_OPTIONS = ['', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'];
+const METHOD_PILLS = ['', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 function matchesFilters(reqItem, method, q) {
   if (method && reqItem.method?.toUpperCase() !== method.toUpperCase()) {
@@ -57,6 +58,7 @@ export default function EndpointDetailPage() {
   const [liveCaptures, setLiveCaptures] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [copiedTarget, setCopiedTarget] = useState(null);
+  const [presetKey, setPresetKey] = useState('invoice');
   const [testError, setTestError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -107,7 +109,7 @@ export default function EndpointDetailPage() {
   });
 
   const testMutation = useMutation({
-    mutationFn: (token) => sendTestWebhook(token),
+    mutationFn: ({ token, preset }) => sendTestWebhook(token, preset),
     onSuccess: () => setTestError(''),
     onError: (err) => setTestError(err.message || 'Could not send test webhook'),
   });
@@ -154,6 +156,18 @@ export default function EndpointDetailPage() {
 
     return merged;
   }, [liveCaptures, capturesQuery.data, methodFilter, debouncedQ]);
+
+  const telemetry = useMemo(() => {
+    const totalBytes = requests.reduce((sum, r) => sum + (r.size || 0), 0);
+    const methods = new Set(requests.map((r) => r.method));
+    const latest = requests[0]?.createdAt ? formatRelativeTime(requests[0].createdAt) : '—';
+    return {
+      count: requests.length,
+      totalBytes: formatBytes(totalBytes),
+      uniqueMethods: methods.size,
+      latest,
+    };
+  }, [requests]);
 
   const selectedRequest = useMemo(() => {
     if (requests.length === 0) return null;
@@ -217,23 +231,39 @@ export default function EndpointDetailPage() {
             ← Endpoints
           </Link>
           <h1>{endpoint?.name || 'Endpoint'}</h1>
+          {endpoint && <span className="token-chip">{endpoint.token}</span>}
           <span className={`sse-pill ${streamStatus === 'live' ? 'sse-live' : 'sse-reconnecting'}`}>
             <span className="sse-dot" />
-            {streamStatus === 'live' ? 'Live' : 'Reconnecting'}
+            {streamStatus === 'live' ? 'Live SSE' : 'Reconnecting'}
           </span>
         </div>
 
         <div className="detail-header-actions">
           {endpoint && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={testMutation.isPending}
-              onClick={() => testMutation.mutate(endpoint.token)}
-            >
-              {testMutation.isPending ? 'Sending...' : 'Send Test Webhook'}
-            </button>
+            <div className="playground-group">
+              <select
+                className="playground-select"
+                value={presetKey}
+                onChange={(e) => setPresetKey(e.target.value)}
+                aria-label="Test webhook payload preset"
+              >
+                {Object.entries(TEST_WEBHOOK_PRESETS).map(([key, cfg]) => (
+                  <option key={key} value={key}>
+                    {cfg.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={testMutation.isPending}
+                onClick={() => testMutation.mutate({ token: endpoint.token, preset: presetKey })}
+              >
+                {testMutation.isPending ? 'Sending...' : 'Send Test'}
+              </button>
+            </div>
           )}
+
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -242,6 +272,7 @@ export default function EndpointDetailPage() {
           >
             {clearMutation.isPending ? 'Clearing...' : 'Clear'}
           </button>
+
           {confirmDelete ? (
             <div className="confirm-group">
               <button
@@ -274,55 +305,89 @@ export default function EndpointDetailPage() {
 
       {testError && <p className="error-text">{testError}</p>}
 
-      <section className="card hook-info-card">
-        <div className="hook-row">
-          <span className="hook-label">Hook URL</span>
+      <section className="hook-info-grid">
+        <div className="hook-box">
+          <div className="hook-box-head">
+            <span className="hook-label">Webhook Capture URL</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => copyText('url', hookUrl)}
+            >
+              {copiedTarget === 'url' ? 'Copied!' : 'Copy URL'}
+            </button>
+          </div>
           <code className="hook-code mono">{hookUrl}</code>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => copyText('url', hookUrl)}
-          >
-            {copiedTarget === 'url' ? 'Copied!' : 'Copy URL'}
-          </button>
         </div>
-        <div className="hook-row">
-          <span className="hook-label">curl Example</span>
+
+        <div className="hook-box">
+          <div className="hook-box-head">
+            <span className="hook-label">cURL Quick Test</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => copyText('curl', curlExample)}
+            >
+              {copiedTarget === 'curl' ? 'Copied!' : 'Copy cURL'}
+            </button>
+          </div>
           <code className="hook-code mono">{curlExample}</code>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => copyText('curl', curlExample)}
-          >
-            {copiedTarget === 'curl' ? 'Copied!' : 'Copy curl'}
-          </button>
+        </div>
+      </section>
+
+      <section className="telemetry-bar" aria-label="Capture telemetry">
+        <div className="telemetry-item">
+          <span>Visible Captures</span>
+          <strong>{telemetry.count}</strong>
+        </div>
+        <div className="telemetry-item">
+          <span>Total Payload</span>
+          <strong>{telemetry.totalBytes}</strong>
+        </div>
+        <div className="telemetry-item">
+          <span>Methods Seen</span>
+          <strong>{telemetry.uniqueMethods}</strong>
+        </div>
+        <div className="telemetry-item">
+          <span>Latest Event</span>
+          <strong>{telemetry.latest}</strong>
         </div>
       </section>
 
       <section className="filter-bar">
-        <select
-          value={methodFilter}
-          onChange={(e) => setMethodFilter(e.target.value)}
-          aria-label="Filter by HTTP method"
-        >
-          {METHOD_OPTIONS.map((m) => (
-            <option key={m || 'ALL'} value={m}>
-              {m || 'All Methods'}
-            </option>
+        <div className="method-pills" role="group" aria-label="Filter by HTTP method">
+          {METHOD_PILLS.map((m) => (
+            <button
+              key={m || 'ALL'}
+              type="button"
+              className={`method-pill-btn ${methodFilter === m ? 'active' : ''}`}
+              onClick={() => setMethodFilter(m)}
+            >
+              {m || 'ALL'}
+            </button>
           ))}
-        </select>
+        </div>
 
         <input
           type="search"
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
-          placeholder="Search path, body, or content-type..."
+          placeholder="Search path, JSON payload, or content-type..."
           aria-label="Search captured requests"
         />
 
-        <span className="muted-text filter-count">
-          {requests.length} {requests.length === 1 ? 'request' : 'requests'}
-        </span>
+        {(methodFilter || searchInput) && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setMethodFilter('');
+              setSearchInput('');
+            }}
+          >
+            Reset Filters
+          </button>
+        )}
       </section>
 
       {requests.length === 0 ? (
@@ -331,13 +396,13 @@ export default function EndpointDetailPage() {
             <p>No requests match the current filter.</p>
           ) : (
             <>
-              <p>Waiting for requests... Send any HTTP request to the Hook URL above to see it live.</p>
+              <p>Listening for incoming webhooks... Send any HTTP request to the capture URL above.</p>
               {endpoint && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={testMutation.isPending}
-                  onClick={() => testMutation.mutate(endpoint.token)}
+                  onClick={() => testMutation.mutate({ token: endpoint.token, preset: presetKey })}
                 >
                   {testMutation.isPending ? 'Sending...' : 'Send Sample Payload Now'}
                 </button>
@@ -348,6 +413,10 @@ export default function EndpointDetailPage() {
       ) : (
         <div className="inspector-grid">
           <div className="card request-list-panel">
+            <div className="list-panel-header">
+              <span>Live Feed</span>
+              <span>{requests.length} captured</span>
+            </div>
             <ul className="request-list">
               {requests.map((reqItem) => {
                 const isSelected = selectedRequest?._id === reqItem._id;
@@ -369,7 +438,7 @@ export default function EndpointDetailPage() {
                         </span>
                       </div>
                       <div className="mono request-row-path">
-                        {reqItem.path}
+                        <span>{reqItem.path}</span>
                         {queryKeys.length > 0 && (
                           <span className="query-count-chip">+{queryKeys.length} query</span>
                         )}

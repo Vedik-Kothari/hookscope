@@ -40,9 +40,16 @@ function getStatusClass(status) {
   return 'status-err';
 }
 
+const REPLAY_PRESETS = [
+  { label: 'httpbin.org/post', url: 'https://httpbin.org/post' },
+  { label: 'Test SSRF (127.0.0.1)', url: 'http://127.0.0.1:4000/hook/test' },
+  { label: 'Test Metadata SSRF (169.254.169.254)', url: 'http://169.254.169.254/latest/meta-data' },
+];
+
 export default function RequestDetail({ request }) {
+  const [activeTab, setActiveTab] = useState('all');
   const [bodyMode, setBodyMode] = useState('tree');
-  const [copiedBody, setCopiedBody] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState(null);
   const [targetUrl, setTargetUrl] = useState('');
   const [replayResult, setReplayResult] = useState(null);
   const [replayError, setReplayError] = useState('');
@@ -67,7 +74,7 @@ export default function RequestDetail({ request }) {
   if (!request) {
     return (
       <div className="detail-empty">
-        <p>Select a captured request to inspect its headers, query parameters, and body.</p>
+        <p>Select a captured request to inspect its headers, query parameters, body, and replay options.</p>
       </div>
     );
   }
@@ -88,128 +95,223 @@ export default function RequestDetail({ request }) {
   const queryCount = Object.keys(request.query || {}).length;
   const headerCount = Object.keys(request.headers || {}).length;
 
-  const handleCopyBody = async () => {
+  const copyText = async (target, text) => {
     try {
-      const text = hasParsedJson && bodyMode !== 'raw'
-        ? JSON.stringify(request.bodyParsed, null, 2)
-        : request.body || '';
       await navigator.clipboard.writeText(text);
-      setCopiedBody(true);
-      setTimeout(() => setCopiedBody(false), 1500);
+      setCopiedTarget(target);
+      setTimeout(() => setCopiedTarget((prev) => (prev === target ? null : prev)), 1500);
     } catch {
       // Clipboard unavailable
     }
   };
 
+  const bodyTextForCopy = hasParsedJson && bodyMode !== 'raw'
+    ? JSON.stringify(request.bodyParsed, null, 2)
+    : request.body || '';
+
+  const showBody = activeTab === 'all' || activeTab === 'body';
+  const showQuery = activeTab === 'all' || activeTab === 'query';
+  const showHeaders = activeTab === 'all' || activeTab === 'headers';
+  const showReplay = activeTab === 'all' || activeTab === 'replay';
+
   return (
     <div className="request-detail">
       <div className="detail-summary">
         <div className="detail-summary-top">
-          <MethodBadge method={request.method} />
-          <span className="mono detail-path">{request.path}</span>
+          <div className="detail-summary-left">
+            <MethodBadge method={request.method} />
+            <span className="mono detail-path">{request.path}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs mono"
+            onClick={() => copyText('reqId', request._id)}
+            title="Copy capture ID"
+          >
+            {copiedTarget === 'reqId' ? 'Copied ID!' : `ID: ${request._id.slice(-8)}`}
+          </button>
         </div>
-        <div className="detail-meta">
-          <span>{formattedTimestamp}</span>
-          <span>{request.size} bytes</span>
-          <span>{request.contentType || 'no content-type'}</span>
-          {request.ip && <span>IP: {request.ip}</span>}
+
+        <div className="detail-meta-grid">
+          <span className="meta-chip">{formattedTimestamp}</span>
+          <span className="meta-chip">{request.size} bytes</span>
+          <span className="meta-chip">{request.contentType || 'no content-type'}</span>
+          {request.ip && <span className="meta-chip">IP: {request.ip}</span>}
         </div>
       </div>
 
-      <section className="detail-section">
-        <div className="section-header">
-          <h3>Replay Request</h3>
-          <span className="muted-text">SSRF-protected (5s timeout, no redirects)</span>
-        </div>
-        <form className="replay-form" onSubmit={handleReplay}>
-          <input
-            type="text"
-            value={targetUrl}
-            onChange={(e) => setTargetUrl(e.target.value)}
-            placeholder="https://httpbin.org/post"
-            aria-label="Replay target URL"
-          />
-          <button
-            type="submit"
-            className="btn btn-primary btn-sm"
-            disabled={replayMutation.isPending}
-          >
-            {replayMutation.isPending ? 'Replaying...' : 'Replay'}
-          </button>
-        </form>
-        {replayError && <p className="error-text">{replayError}</p>}
-        {replayResult && (
-          <div className="replay-result">
-            <div className="replay-result-meta">
-              <span className={`status-pill mono ${getStatusClass(replayResult.status)}`}>
-                {replayResult.status} {replayResult.statusText}
-              </span>
-              <span className="muted-text mono">{replayResult.durationMs} ms</span>
+      <div className="inspector-tabs" role="tablist" aria-label="Request inspector sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'all'}
+          className={`inspector-tab ${activeTab === 'all' ? 'active' : ''}`}
+          onClick={() => setActiveTab('all')}
+        >
+          All Sections
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'body'}
+          className={`inspector-tab ${activeTab === 'body' ? 'active' : ''}`}
+          onClick={() => setActiveTab('body')}
+        >
+          Body
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'headers'}
+          className={`inspector-tab ${activeTab === 'headers' ? 'active' : ''}`}
+          onClick={() => setActiveTab('headers')}
+        >
+          Headers ({headerCount})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'query'}
+          className={`inspector-tab ${activeTab === 'query' ? 'active' : ''}`}
+          onClick={() => setActiveTab('query')}
+        >
+          Query ({queryCount})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'replay'}
+          className={`inspector-tab ${activeTab === 'replay' ? 'active' : ''}`}
+          onClick={() => setActiveTab('replay')}
+        >
+          Replay
+        </button>
+      </div>
+
+      {showBody && (
+        <section className="detail-section">
+          <div className="section-header">
+            <h3>Payload Body</h3>
+            <div className="section-actions">
+              {hasParsedJson && (
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={bodyMode === 'tree' ? 'active' : ''}
+                    onClick={() => setBodyMode('tree')}
+                  >
+                    Tree
+                  </button>
+                  <button
+                    type="button"
+                    className={bodyMode === 'pretty' ? 'active' : ''}
+                    onClick={() => setBodyMode('pretty')}
+                  >
+                    Pretty
+                  </button>
+                  <button
+                    type="button"
+                    className={bodyMode === 'raw' ? 'active' : ''}
+                    onClick={() => setBodyMode('raw')}
+                  >
+                    Raw
+                  </button>
+                </div>
+              )}
+              {request.body && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => copyText('body', bodyTextForCopy)}
+                >
+                  {copiedTarget === 'body' ? 'Copied!' : 'Copy Body'}
+                </button>
+              )}
             </div>
-            {replayResult.body && (
-              <pre className="raw-body mono">{replayResult.body}</pre>
-            )}
           </div>
-        )}
-      </section>
 
-      <section className="detail-section">
-        <h3>Query Parameters ({queryCount})</h3>
-        <KeyValueTable data={request.query} emptyText="No query parameters" />
-      </section>
+          {!request.body ? (
+            <p className="muted-text">(empty body)</p>
+          ) : hasParsedJson && bodyMode === 'tree' ? (
+            <JsonTree data={request.bodyParsed} />
+          ) : hasParsedJson && bodyMode === 'pretty' ? (
+            <pre className="raw-body mono">{JSON.stringify(request.bodyParsed, null, 2)}</pre>
+          ) : (
+            <pre className="raw-body mono">{request.body}</pre>
+          )}
+        </section>
+      )}
 
-      <section className="detail-section">
-        <h3>Headers ({headerCount})</h3>
-        <KeyValueTable data={request.headers} emptyText="No headers recorded" />
-      </section>
+      {showQuery && (
+        <section className="detail-section">
+          <h3>Query Parameters ({queryCount})</h3>
+          <KeyValueTable data={request.query} emptyText="No query parameters" />
+        </section>
+      )}
 
-      <section className="detail-section">
-        <div className="section-header">
-          <h3>Body</h3>
-          <div className="section-actions">
-            {hasParsedJson && (
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={bodyMode === 'tree' ? 'active' : ''}
-                  onClick={() => setBodyMode('tree')}
-                >
-                  Tree
-                </button>
-                <button
-                  type="button"
-                  className={bodyMode === 'pretty' ? 'active' : ''}
-                  onClick={() => setBodyMode('pretty')}
-                >
-                  Pretty
-                </button>
-                <button
-                  type="button"
-                  className={bodyMode === 'raw' ? 'active' : ''}
-                  onClick={() => setBodyMode('raw')}
-                >
-                  Raw
-                </button>
-              </div>
-            )}
-            {request.body && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopyBody}>
-                {copiedBody ? 'Copied!' : 'Copy Body'}
+      {showHeaders && (
+        <section className="detail-section">
+          <h3>Headers ({headerCount})</h3>
+          <KeyValueTable data={request.headers} emptyText="No headers recorded" />
+        </section>
+      )}
+
+      {showReplay && (
+        <section className="detail-section replay-card">
+          <div className="section-header">
+            <h3>Replay Request</h3>
+            <span className="subtle-text">SSRF-protected · DNS pinned · No redirects · 5s timeout</span>
+          </div>
+          <form className="replay-form" onSubmit={handleReplay}>
+            <input
+              type="text"
+              value={targetUrl}
+              onChange={(e) => setTargetUrl(e.target.value)}
+              placeholder="https://httpbin.org/post"
+              aria-label="Replay target URL"
+            />
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={replayMutation.isPending}
+            >
+              {replayMutation.isPending ? 'Replaying...' : 'Replay →'}
+            </button>
+          </form>
+
+          <div className="replay-presets">
+            <span className="subtle-text">Try:</span>
+            {REPLAY_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                className="preset-chip"
+                onClick={() => {
+                  setTargetUrl(preset.url);
+                  setReplayError('');
+                }}
+              >
+                {preset.label}
               </button>
-            )}
+            ))}
           </div>
-        </div>
 
-        {!request.body ? (
-          <p className="muted-text">(empty body)</p>
-        ) : hasParsedJson && bodyMode === 'tree' ? (
-          <JsonTree data={request.bodyParsed} />
-        ) : hasParsedJson && bodyMode === 'pretty' ? (
-          <pre className="raw-body mono">{JSON.stringify(request.bodyParsed, null, 2)}</pre>
-        ) : (
-          <pre className="raw-body mono">{request.body}</pre>
-        )}
-      </section>
+          {replayError && <p className="error-text">{replayError}</p>}
+          {replayResult && (
+            <div className="replay-result">
+              <div className="replay-result-meta">
+                <span className={`status-pill mono ${getStatusClass(replayResult.status)}`}>
+                  {replayResult.status} {replayResult.statusText}
+                </span>
+                <span className="muted-text mono">{replayResult.durationMs} ms</span>
+              </div>
+              {replayResult.body && (
+                <pre className="raw-body mono">{replayResult.body}</pre>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

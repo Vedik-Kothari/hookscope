@@ -26,7 +26,7 @@ app.use(
       }
       return callback(null, false);
     },
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'x-owner-id'],
   })
 );

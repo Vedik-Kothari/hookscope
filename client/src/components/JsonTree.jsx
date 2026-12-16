@@ -1,9 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
-function JsonNode({ label, value, depth = 0, isLast = true }) {
+function JsonNode({ label, value, depth = 0, isLast = true, defaultDepth = 2, expandSignal }) {
   const isArray = Array.isArray(value);
   const isObject = value !== null && typeof value === 'object';
-  const [expanded, setExpanded] = useState(depth < 2);
+  const [expanded, setExpanded] = useState(depth < defaultDepth);
+
+  useEffect(() => {
+    if (expandSignal.mode === 'expand') {
+      setExpanded(true);
+    } else if (expandSignal.mode === 'collapse') {
+      setExpanded(depth === 0);
+    } else {
+      setExpanded(depth < defaultDepth);
+    }
+  }, [expandSignal, depth, defaultDepth]);
 
   if (!isObject) {
     let rendered;
@@ -96,6 +106,8 @@ function JsonNode({ label, value, depth = 0, isLast = true }) {
               value={v}
               depth={depth + 1}
               isLast={index === entries.length - 1}
+              defaultDepth={defaultDepth}
+              expandSignal={expandSignal}
             />
           ))}
           <div className="json-line" style={{ paddingLeft: `${depth * 16}px` }}>
@@ -111,9 +123,29 @@ function JsonNode({ label, value, depth = 0, isLast = true }) {
 }
 
 export default function JsonTree({ data }) {
+  const [expandSignal, setExpandSignal] = useState({ mode: 'default', tick: 0 });
+
   return (
-    <div className="json-tree" role="region" aria-label="JSON body viewer">
-      <JsonNode value={data} depth={0} isLast />
+    <div>
+      <div className="section-actions" style={{ marginBottom: '0.45rem' }}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-xs"
+          onClick={() => setExpandSignal((s) => ({ mode: 'expand', tick: s.tick + 1 }))}
+        >
+          Expand All
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-xs"
+          onClick={() => setExpandSignal((s) => ({ mode: 'collapse', tick: s.tick + 1 }))}
+        >
+          Collapse All
+        </button>
+      </div>
+      <div className="json-tree" role="region" aria-label="JSON body viewer">
+        <JsonNode value={data} depth={0} isLast expandSignal={expandSignal} />
+      </div>
     </div>
   );
 }
