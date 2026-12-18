@@ -9,19 +9,17 @@ const AppError = require('../utils/AppError');
 const REPLAY_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
-const STRIPPED_HEADERS = new Set([
-  'host',
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-  'content-length',
-  'accept-encoding',
-]);
+const SENSITIVE = /authorization|cookie|password|passwd|secret|token|api[-_ ]?key|signature|bearer\s|private[-_ ]?key|credential|session/i;
+
+function safePayload(body) {
+  if (!body) return true;
+  if (SENSITIVE.test(body) || /basic\s|\uFFFD/i.test(body)) return false;
+  try {
+    return !SENSITIVE.test(JSON.stringify(JSON.parse(body)));
+  } catch {
+    return !SENSITIVE.test(JSON.stringify([...new URLSearchParams(body)]));
+  }
+}
 
 function ipv4ToInt(ip) {
   const parts = ip.split('.').map(Number);
@@ -38,6 +36,11 @@ function isBlockedIpv4(ip) {
   const first = (num >>> 24) & 0xff;
   const second = (num >>> 16) & 0xff;
 
+  const third = (num >>> 8) & 0xff;
+  if (first >= 224 || (first === 100 && second >= 64 && second <= 127)) return true;
+  if (first === 192 && (second === 0 || second === 88)) return true;
+  if (first === 198 && (second === 18 || second === 19 || second === 51 && third === 100)) return true;
+  if (first === 203 && second === 0 && third === 113) return true;
   if (first === 0) return true; // 0.0.0.0/8
   if (first === 10) return true; // 10.0.0.0/8
   if (first === 127) return true; // 127.0.0.0/8
@@ -89,26 +92,10 @@ function isBlockedIpv6(ip) {
   const words = expandIpv6(ip);
   if (!words) return true;
 
-  const isAllZero = words.every((w) => w === 0);
-  if (isAllZero) return true; // ::
-
-  const isLoopback = words.slice(0, 7).every((w) => w === 0) && words[7] === 1;
-  if (isLoopback) return true; // ::1
-
-  // fc00::/7 (unique local IPv6)
-  if ((words[0] & 0xfe00) === 0xfc00) return true;
-
-  // fe80::/10 (link-local IPv6)
-  if ((words[0] & 0xffc0) === 0xfe80) return true;
-
-  // ::ffff:0:0/96 (IPv4-mapped IPv6)
-  const isV4Mapped = words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff;
-  if (isV4Mapped) {
-    const v4 = `${(words[6] >>> 8) & 0xff}.${words[6] & 0xff}.${(words[7] >>> 8) & 0xff}.${words[7] & 0xff}`;
-    return isBlockedIpv4(v4);
-  }
-
-  return false;
+  // Accept ordinary global unicast only. Exclude transition and documentation space.
+  if (words[0] < 0x2000 || words[0] > 0x3fff) return true;
+  if (words[0] === 0x2002 || words[0] === 0x3fff) return true;
+  return words[0] === 0x2001 && (words[1] < 0x200 || words[1] === 0xdb8);
 }
 
 function isBlockedIp(ip) {
@@ -130,8 +117,11 @@ async function resolveAndValidateTarget(targetUrl) {
     throw new AppError(400, 'SSRF_BLOCKED', 'Only http and https target URLs are allowed');
   }
 
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.port) {
+    throw new AppError(400, 'SSRF_BLOCKED', 'Use a public HTTP(S) URL on its default port without credentials, query or fragment');
+  }
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (!hostname) {
+  if (!hostname || hostname.includes('%')) {
     throw new AppError(400, 'INVALID_URL', 'targetUrl must include a hostname');
   }
 
@@ -167,25 +157,21 @@ async function resolveAndValidateTarget(targetUrl) {
 }
 
 function sanitizeForwardHeaders(headers = {}) {
-  const out = {};
-  for (const [key, value] of Object.entries(headers)) {
-    const lower = key.toLowerCase();
-    if (!STRIPPED_HEADERS.has(lower) && value !== undefined) {
-      out[key] = value;
-    }
-  }
-  return out;
+  const type = headers['content-type']?.split(';')[0].trim().toLowerCase();
+  return ['application/json', 'text/plain', 'application/x-www-form-urlencoded'].includes(type)
+    ? { 'content-type': type } : {};
 }
 
-function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer }) {
+function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer, remainingMs }) {
   const transport = url.protocol === 'https:' ? https : http;
-  const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let timer;
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       if (err) reject(err);
       else resolve(val);
     };
@@ -201,6 +187,7 @@ function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer }) {
         method,
         headers: reqHeaders,
         timeout: REPLAY_TIMEOUT_MS,
+        agent: false,
         // Pin the validated DNS address to prevent TOCTOU DNS rebinding
         lookup: (_host, opts, cb) => {
           if (opts && opts.all) {
@@ -214,11 +201,13 @@ function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer }) {
         let total = 0;
 
         res.on('data', (chunk) => {
-          if (total < MAX_RESPONSE_BYTES) {
-            const remaining = MAX_RESPONSE_BYTES - total;
-            chunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
-          }
           total += chunk.length;
+          if (total > MAX_RESPONSE_BYTES) {
+            finish(new AppError(502, 'REPLAY_TOO_LARGE', 'Replay response exceeded 256 KB'));
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
         });
 
         res.on('end', () => {
@@ -226,25 +215,26 @@ function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer }) {
             targetUrl: url.toString(),
             status: res.statusCode,
             statusText: res.statusMessage || '',
-            durationMs: Date.now() - startedAt,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
+            headers: sanitizeForwardHeaders(res.headers),
+            body: preview(Buffer.concat(chunks).toString('utf8')),
           });
         });
 
-        res.on('error', (err) => {
-          finish(new AppError(502, 'REPLAY_FAILED', err.message || 'Replay upstream error'));
+        res.on('error', () => {
+          finish(new AppError(502, 'REPLAY_FAILED', 'Replay upstream error'));
         });
       }
     );
 
-    req.on('timeout', () => {
-      req.destroy();
+    function timeout() {
       finish(new AppError(504, 'REPLAY_TIMEOUT', 'Target request timed out after 5s'));
-    });
+      req.destroy();
+    }
+    timer = setTimeout(timeout, remainingMs);
+    req.on('timeout', timeout);
 
-    req.on('error', (err) => {
-      finish(new AppError(502, 'REPLAY_FAILED', err.message || 'Failed to reach target URL'));
+    req.on('error', () => {
+      finish(new AppError(502, 'REPLAY_FAILED', 'Failed to reach target URL'));
     });
 
     if (bodyBuffer && bodyBuffer.length > 0) {
@@ -252,6 +242,24 @@ function sendPinnedRequest({ url, resolved, method, headers, bodyBuffer }) {
     }
     req.end();
   });
+}
+
+function preview(body) {
+  return safePayload(body) ? body.slice(0, 2048) : '[masked]';
+}
+
+async function resolveWithinDeadline(targetUrl) {
+  let timer;
+  try {
+    return await Promise.race([
+      resolveAndValidateTarget(targetUrl),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new AppError(504, 'REPLAY_TIMEOUT', 'DNS timed out')), REPLAY_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function replayCapturedRequest(requestId, ownerId, targetUrl) {
@@ -268,20 +276,36 @@ async function replayCapturedRequest(requestId, ownerId, targetUrl) {
     throw new AppError(403, 'FORBIDDEN', 'You do not have access to this captured request');
   }
 
-  const { url, resolved } = await resolveAndValidateTarget(targetUrl);
-  const headers = sanitizeForwardHeaders(captured.headers);
-
-  const method = (captured.method || 'GET').toUpperCase();
-  const hasBody = method !== 'GET' && method !== 'HEAD' && Boolean(captured.body);
-  const bodyBuffer = hasBody ? Buffer.from(captured.body, 'utf8') : null;
-
-  return sendPinnedRequest({
-    url,
-    resolved,
-    method,
-    headers,
-    bodyBuffer,
-  });
+  const started = Date.now();
+  const method = captured.method.toUpperCase();
+  const attempt = { at: new Date(), method, target: 'Blocked destination', outcome: 'failed' };
+  try {
+    if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !safePayload(captured.body)) {
+      throw new AppError(400, 'UNSAFE_REPLAY', 'Unsupported method or potentially sensitive payload');
+    }
+    const { url, resolved } = await resolveWithinDeadline(targetUrl);
+    attempt.target = url.origin;
+    const remainingMs = REPLAY_TIMEOUT_MS - (Date.now() - started);
+    if (remainingMs <= 0) throw new AppError(504, 'REPLAY_TIMEOUT', 'DNS timed out');
+    const result = await sendPinnedRequest({
+      url, resolved, method, remainingMs,
+      headers: sanitizeForwardHeaders(captured.headers),
+      bodyBuffer: ['GET', 'HEAD'].includes(method) ? null : Buffer.from(captured.body || ''),
+    });
+    attempt.status = result.status;
+    attempt.preview = result.body;
+    attempt.outcome = result.status >= 200 && result.status < 300 ? 'success' : 'failed';
+    result.durationMs = Date.now() - started;
+    return result;
+  } catch (err) {
+    attempt.error = err instanceof AppError ? err.code : 'REPLAY_FAILED';
+    throw err;
+  } finally {
+    attempt.durationMs = Date.now() - started;
+    await CapturedRequest.updateOne({ _id: requestId }, {
+      $push: { replays: { $each: [attempt], $slice: -10 } },
+    });
+  }
 }
 
 module.exports = {

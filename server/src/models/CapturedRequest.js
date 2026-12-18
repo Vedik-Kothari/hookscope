@@ -43,6 +43,12 @@ const capturedRequestSchema = new mongoose.Schema(
       required: true,
       default: 0,
     },
+    responseStatus: Number,
+    delayMs: Number,
+    fingerprint: String,
+    duplicateOf: mongoose.Schema.Types.ObjectId,
+    signature: String,
+    replays: { type: [mongoose.Schema.Types.Mixed], default: [], select: false },
     createdAt: {
       type: Date,
       default: Date.now,
@@ -55,6 +61,7 @@ const capturedRequestSchema = new mongoose.Schema(
 );
 
 capturedRequestSchema.index({ createdAt: 1 }, { expireAfterSeconds: 86400 });
-capturedRequestSchema.index({ endpointId: 1, createdAt: -1 });
+capturedRequestSchema.index({ endpointId: 1, createdAt: -1, _id: -1 });
+capturedRequestSchema.index({ endpointId: 1, fingerprint: 1, createdAt: -1, _id: -1 });
 
 module.exports = mongoose.model('CapturedRequest', capturedRequestSchema);

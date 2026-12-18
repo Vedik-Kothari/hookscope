@@ -17,11 +17,12 @@ export default function Layout({ children }) {
     retry: 0,
   });
 
-  const isHealthy = healthQuery.data?.ok && healthQuery.data?.db === 'connected';
+  const isHealthy = !healthQuery.error && healthQuery.data?.ok && healthQuery.data?.db === 'connected';
 
   const handleCopySession = async () => {
     try {
-      await navigator.clipboard.writeText(ownerId);
+      if (window.confirm('This ID grants workspace access. Copy to clipboard?')) await navigator.clipboard.writeText(ownerId);
+      else return;
       setCopiedSession(true);
       setTimeout(() => setCopiedSession(false), 1500);
     } catch {
@@ -68,7 +69,7 @@ export default function Layout({ children }) {
               type="button"
               className="session-pill mono"
               onClick={handleCopySession}
-              title={`Browser-local ownerId: ${ownerId} (click to copy)`}
+              title="Copy private workspace ID. Anyone with it can access your data."
             >
               <span>{copiedSession ? 'Copied UUID' : `Session: ${shortOwner}`}</span>
             </button>

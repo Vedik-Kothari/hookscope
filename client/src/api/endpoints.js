@@ -99,18 +99,37 @@ export const TEST_WEBHOOK_PRESETS = {
   },
 };
 
+const examples = {
+  'GitHub push': { event: 'push', ref: 'refs/heads/main', repository: { name: 'demo-shop' } },
+  'Payment successful': { event: 'payment.succeeded', id: 'pay_demo_42', amount: 4900, currency: 'USD' },
+  'Payment failed': { event: 'payment.failed', id: 'pay_demo_42', error: 'declined' },
+  'Order created': { event: 'order.created', order: { id: 17, status: 'new' } },
+  'Order updated': { event: 'order.updated', order: { id: 17, status: 'shipped' } },
+  'Custom event': { event: 'demo' },
+};
+for (const [label, event] of Object.entries(examples)) {
+  TEST_WEBHOOK_PRESETS[label] = { label, method: 'POST', headers: { 'Content-Type': 'application/json' },
+    query: '?source=demo', body: () => JSON.stringify(event, null, 2) };
+}
+
+export async function sendSample(token, sample) {
+  if (!/^[\w-]{12}$/.test(token)) throw new Error('Invalid capture URL');
+  const url = new URL(getHookUrl(token), location.origin);
+  url.search = sample.query;
+  const start = performance.now();
+  const response = await fetch(url, {
+    method: sample.method, headers: sample.headers, redirect: 'manual', credentials: 'omit',
+    body: ['GET', 'HEAD'].includes(sample.method) ? undefined : sample.body,
+    signal: AbortSignal.timeout(10000),
+  });
+  const body = await response.text();
+  return { status: response.status, ms: Math.round(performance.now() - start),
+    headers: Object.fromEntries(response.headers), body };
+}
+
 export async function sendTestWebhook(token, presetKey = 'invoice') {
   const preset = TEST_WEBHOOK_PRESETS[presetKey] || TEST_WEBHOOK_PRESETS.invoice;
-  const response = await fetch(`${getHookUrl(token)}${preset.query}`, {
-    method: preset.method,
-    headers: preset.headers,
-    body: preset.body(),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Test webhook failed (${response.status})`);
-  }
-  return response.json();
+  return sendSample(token, { ...preset, body: preset.body() });
 }
 
 export function getHookUrl(token) {

@@ -27,7 +27,18 @@ const clearCaptures = asyncHandler(async (req, res) => {
   res.status(200).json(result);
 });
 
+const configure = asyncHandler(async (req, res) => {
+  const endpoint = await endpointService.configure(req.params.id, req.ownerId, req.body);
+  res.json({ endpoint });
+});
+
+const analytics = asyncHandler(async (req, res) => {
+  res.json(await captureService.analytics(req.params.id, req.ownerId));
+});
+
 module.exports = {
+  configure,
+  analytics,
   createEndpoint,
   listEndpoints,
   deleteEndpoint,

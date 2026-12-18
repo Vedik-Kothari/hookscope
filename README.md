@@ -1,205 +1,132 @@
 # HookScope
 
-HookScope is a full-stack MERN webhook inspector (RequestBin-style) with live Server-Sent Events (SSE) updates. Users create named endpoints with unique `/hook/:token` URLs, send any HTTP request to them, and inspect headers, query parameters, metadata, and raw or parsed JSON payloads in real time.
+Capture, inspect and compare webhooks as they arrive. Use a configurable receiver to reproduce failures without changing your application.
 
-## Features
+When a payment notification appears twice, seeing the latest JSON is only the beginning. HookScope keeps both deliveries, highlights possible retries, compares fields side by side and shows the response configured for each delivery.
 
-- Create and manage up to 20 webhook endpoints per browser identity (`ownerId`)
-- Capture any HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, etc.) on `/hook/:token` with raw body reading up to `1 MB` (returns `413` above limit)
-- Automatically parse valid JSON payloads into `bodyParsed` while preserving raw `body` for form-urlencoded, plain text, malformed JSON, or binary payloads
-- Live request stream via Server-Sent Events (`EventSource`) with `25s` heartbeats, `Live` / `Reconnecting` status indicator, and `_id`-based deduplication against React Query data
-- Cursor pagination (`?limit`, `?before`), method filtering (`?method`), and text search (`?q`)
-- Collapsible JSON tree viewer alongside pretty JSON and raw body views, query parameters table, and headers table
-- Built-in **Send Test Webhook** button and copyable `curl` snippet for instant live testing without leaving the UI
-- SSRF-protected request replay (`POST /api/requests/:id/replay`) with DNS pre-resolution checks, private/loopback/link-local IP blocking, no redirects, and a 5s timeout
-- Automatic 24-hour TTL expiration and 200-request retention cap per endpoint
-- Security & throttling: `helmet`, `cors` restricted to `CLIENT_ORIGIN`, Zod input validation, central `{ error: { code, message } }` error handling, and `express-rate-limit` (`60 req/min` per IP+token on `/hook/*`, `300 req/min` per IP on `/api/*`)
+## Try it in two minutes
 
-## Tech Stack
+1. Create **Payments**. The inspector opens automatically. Check for **Live SSE**.
+2. Open **Playground** and send the synthetic **Payment successful** example twice. The second delivery should link to the earlier match.
+3. Change `amount` from 4900 to 5900 and send again. Check the original and newest rows in that order. Choose **Compare two** and inspect `payload.amount`.
+4. Under **Response**, load **500 Server error** and save. Send again. The playground shows HTTP 500 and the feed still receives a row. Choose **Reset to 200** afterwards.
+5. Open **Analytics** for the retained window. Use **/** to focus request search. Select rows to export masked JSON.
 
-- **Backend**: Node.js, Express, Mongoose (MongoDB), Zod, Helmet, CORS, `express-rate-limit`
-- **Frontend**: React, Vite, TanStack React Query, React Router, plain CSS
-- **Testing**: Jest, Supertest, `mongodb-memory-server`
+## Run locally
 
-## Architecture Overview
+Use Node.js 20.19+ (tested on 24.19), npm and a running MongoDB server. The client and server have separate lockfiles. From the repository root run
 
-Monorepo layout with separate `/server` and `/client` packages:
+```sh
+npm ci --prefix server
+npm ci --prefix client
+npm run dev --prefix server
+```
+
+In a second terminal run `npm run dev --prefix client`. Open [localhost:5173](http://localhost:5173). For custom settings copy each package's `.env.example` to its own `.env`. Keep real credentials out of Git.
+
+| Variable | Location | Default or purpose |
+|---|---|---|
+| PORT | server | 4000 |
+| MONGODB_URI | server | mongodb://127.0.0.1:27017/hookscope |
+| CLIENT_ORIGIN | server | http://localhost:5173, exact browser origin |
+| NODE_ENV | server | development |
+| SIGNING_KEY | server | Optional 64 random hex digits, required to save signing secrets |
+| VITE_API_URL | client | http://localhost:4000, public API base at build time |
+| TEST_MONGODB_URI | test process only | Optional local server such as mongodb://127.0.0.1:27017 without a database name |
+
+For signature support, generate 32 random bytes with a password manager and store their hex representation in the server's secret settings. Restart the server. Keep the same key across restarts. Changing it requires re-entering endpoint secrets. Never put it in Vite variables.
+
+## Architecture
 
 ```text
-hookscope/
-├── server/
-│   ├── src/
-│   │   ├── config/          # env.js, db.js (MongoDB connection)
-│   │   ├── models/          # Endpoint.js, CapturedRequest.js (TTL + compound indexes)
-│   │   ├── middleware/      # ownerId.js, validate.js, rateLimiter.js, errorHandler.js
-│   │   ├── services/        # endpointService.js, captureService.js, replayService.js, sseHub.js
-│   │   ├── controllers/     # endpoints.controller.js, capture.controller.js, requests.controller.js, stream.controller.js
-│   │   ├── routes/          # endpoints.routes.js, requests.routes.js, capture.routes.js, stream.routes.js
-│   │   ├── utils/           # AppError.js, asyncHandler.js
-│   │   ├── app.js           # Express app wiring
-│   │   └── server.js        # HTTP server & graceful shutdown
-│   └── tests/               # Jest + Supertest integration tests
-└── client/
-    └── src/
-        ├── api/             # ownerId.js (localStorage UUID), client.js, endpoints.js
-        ├── hooks/           # useCaptureStream.js (EventSource lifecycle)
-        ├── components/      # Layout.jsx, MethodBadge.jsx, JsonTree.jsx, RequestDetail.jsx
-        └── pages/           # DashboardPage.jsx, EndpointDetailPage.jsx
+React + Router + TanStack Query  ── owner-scoped API ──> Express routes
+          ↑                                             ↓ middleware + Zod
+          │ EventSource                                 ↓ controllers
+          └──────── in-memory SSE hub <──── capture service ──── Mongoose / MongoDB
+                                                   ↑
+Playground or sender ─────── /hook/:token ─────────┘
+Explicit replay ─── ownership + destination checks ─── pinned Node HTTP(S) request
 ```
 
-### Data Flow
+React and plain CSS run in Vite. Express uses Helmet, CORS and express-rate-limit. MongoDB stores two collections.
 
-1. The browser generates a UUID `ownerId`, stores it in `localStorage`, and sends it on API requests via `x-owner-id` (and `?ownerId=` for `EventSource`, which cannot set custom headers).
-2. `POST /hook/:token` reads the raw request buffer via `express.raw({ type: '*/*', limit: '1mb' })`, persists a `CapturedRequest`, prunes any captures beyond the newest 200 for that endpoint, and calls `sseHub.publish(endpointId, capture)`.
-3. Connected `GET /api/endpoints/:id/stream` clients receive `event: capture` frames immediately; `EndpointDetailPage` merges SSE captures with React Query `useInfiniteQuery` pages deduplicated by `_id`.
+- **Endpoint** holds a name, unique random token, indexed browser owner ID, creation time, response settings and optional signature header and encrypted secret. Creation is serialized per owner in the server process to enforce the 20-endpoint limit.
+- **CapturedRequest** holds the endpoint ID, timestamp, method, path, query, headers, IP, type, byte size, UTF-8 text, optional parsed JSON, configured status and delay, signature result, fingerprint, optional earlier match and last ten replay attempts. A TTL index expires data after roughly 24 hours. Each insert prunes beyond 200 rows. Compound indexes support endpoint and fingerprint lookups ordered by timestamp and ID.
 
-## Setup
+## API
 
-### Prerequisites
+Send `x-owner-id` on management requests. Browser EventSource also accepts `?ownerId=` on the stream. Errors use `{ "error": { "code": "...", "message": "..." } }`. Management JSON is capped at 100 KB and 300 calls per IP per minute.
 
-- Node.js 20+
-- A running MongoDB instance (local `mongod` or MongoDB Atlas)
+| Method | Path | Purpose |
+|---|---|---|
+| POST / GET | /api/endpoints | Create with `{"name":"Payments"}` or list with activity |
+| PATCH | /api/endpoints/:id | Update response and/or signing |
+| DELETE | /api/endpoints/:id | Remove endpoint and captures |
+| GET | /api/endpoints/:id/requests | Newest first, limit 1–100 (default 50), before = nextCursor, method, q |
+| DELETE | /api/endpoints/:id/requests | Clear captures and their replay history |
+| GET | /api/endpoints/:id/stream | SSE capture events and 25-second heartbeat |
+| GET | /api/endpoints/:id/analytics | Counts, active UTC hours, methods, average bytes, signatures, configured statuses, duplicate and replay counts |
+| POST | /api/requests/:id/replay | Send `{"targetUrl":"https://example.org/receiver"}` to a destination you control |
+| HTTP methods | /hook/:token | Public capture, default HTTP 200 with `{"ok":true}`, 404 for unknown token, 413 over 1 MB |
+| GET | /health | 200 connected or 503 disconnected |
 
-### 1. Install Dependencies
+Example settings update
 
-```bash
-cd server && npm install
-cd ../client && npm install
+```json
+{
+  "response": {
+    "status": 429,
+    "delayMs": 250,
+    "type": "json",
+    "body": "{\"retry\":true}",
+    "headers": { "Retry-After": "30", "X-Demo-Event": "payments" }
+  }
+}
 ```
 
-### 2. Configure Environment Variables
+- Use integer statuses 200–599 except 204, 205 and 304. Choose `text` or `json` with a body of up to 4096 characters. Only the two example headers are accepted. A timer delays the response by 0–3000 ms after capture. At 50 outstanding waits a new delayed response gets 503. Recorded settings describe the simulation, not confirmed delivery or observed latency.
+- Public hooks accept uncompressed requests up to 1 MB at 60 per IP and token per minute. Browser preflights can be handled by CORS before capture. Binary data is decoded as UTF-8 for display. Invalid or excessively nested JSON remains available as text. Search checks path, body, method and content type.
+- For generic HMAC verification, PATCH a `signing` object with `header` set to `x-webhook-signature` or `x-signature-256` and an 8–256 character `secret`. Use `signing: null` to disable. Send `sha256=` followed by 64 hexadecimal HMAC-SHA256 digits calculated over the exact raw bytes with the UTF-8 secret. The server checks length and format before timing-safe comparison. Missing, invalid and unavailable verification remain inspectable. This does not implement provider-specific timestamp or replay checks. AES-256-GCM protects configured secrets with a fresh IV and endpoint ID as associated data. Secrets are excluded from API results.
+- SHA-256 covers the UTF-8 JSON encoding of [method, original query string without leading ?] followed by the raw body bytes. Lookup is scoped to the endpoint and excludes headers. Whitespace and query order matter. Concurrent arrivals may both miss the other insert. A match suggests a retry. Idempotency would require preventing duplicate business effects, which this inspector does not attempt.
+- Compare walks shared objects by key and arrays by index. Added or removed subtrees count once. Moving an array entry can affect several indices. Metadata, parsed payload and raw text are counted separately. At most 500 comparison rows render. Masking can conceal differences.
+- Analytics describes retained data across all filters, including historical duplicate flags whose references may have expired. Only hours with deliveries are shown. The feed merges by ID and refetches on stream open, reconnect and every minute. Events outside retention cannot be recovered.
 
-Copy the example env files and fill in your values:
+## Security and operating limits
 
-```bash
-cp server/.env.example server/.env
-cp client/.env.example client/.env
+Use synthetic events. The browser UUID in local storage acts as a bearer capability. Anyone with it can manage the workspace. Clearing storage loses access. Protect capture URLs too. Avoid logging stream queries or bodies. CORS limits browser reads and does not authenticate callers.
+
+The inspector masks common credential keys. Reveal affects display only. Copies, comparison, exports and reproduction commands use masked data. The generated POSIX cURL uses a placeholder URL and omits captured headers and query. Raw requests remain in MongoDB and owner-authorized API responses. Free text, unusual field names and embedded credentials can evade detection. Review data before sharing.
+
+Replay requires a deliberate send. Only public HTTP(S) default ports are accepted, without URL credentials, query or fragment. The server checks literal addresses and all DNS results, pins a validated address on a fresh connection, skips redirects, allows selected content types only and rejects suspicious bodies. GET and HEAD omit bodies. Replay uses UTF-8 text, a five-second network deadline, a 256 KB response limit and up to 2048 preview characters. The immediate result shows the full target. History keeps only its origin for privacy. Restrict outbound traffic at the network layer before exposing replay publicly.
+
+Use one API instance. SSE clients, delay slots, rate counters and creation locks are process-local. For deployment build with `npm run build --prefix client`, serve `client/dist` with SPA fallback, configure HTTPS origins and MongoDB, then run `npm start --prefix server`. Disable proxy buffering on event streams and allow idle intervals above 25 seconds. Verify IP forwarding rules for your specific proxy before relying on throttling.
+
+## Verification
+
+```sh
+npm test --prefix server
+node --test client/inspect.test.js
+npm run build --prefix client
 ```
 
-#### Server (`server/.env`)
+Jest and Supertest use a temporary MongoDB server by default. The first run can download a large binary. Windows defaults to MongoDB 7.0.14 for test compatibility. Set MONGOMS_VERSION to override. Tests ignore the application's .env and generate a separate database name. Only a loopback test URI supplied directly to the process is accepted.
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `4000` | Port for the Express HTTP server |
-| `MONGODB_URI` | `mongodb://127.0.0.1:27017/hookscope` | MongoDB connection string |
-| `CLIENT_ORIGIN` | `http://localhost:5173` | Allowed CORS origin for the React client |
-| `NODE_ENV` | `development` | Environment (`development`, `test`, `production`) |
+Verified on Windows with Node 24.19 and temporary MongoDB 7.0.14. The original 20 tests passed before changes. The updated suite passed 31 backend tests and 3 client utility tests. Vite built successfully. Browser checks covered creation, SSE, payment retries, side-by-side comparison, HTTP 500, analytics and reset. External replay transport was mocked. No coverage percentage was measured.
 
-#### Client (`client/.env`)
+## Screenshots
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `VITE_API_URL` | `http://localhost:4000` | Base URL of the HookScope backend |
+Earlier working UI, before the new inspector panels and dashboard changes. The current workflow is described above.
 
-## Running the Application
+![Original endpoint dashboard](docs/dashboard.jpg)
+![Original JSON inspector](docs/endpoint-inspector.jpg)
 
-Start the backend in one terminal:
+## AI development workflow
 
-```bash
-cd server
-npm run dev
-```
+The author confirmed these earlier Code0 activities. Current filenames and behavior are listed for reproducibility.
 
-Start the frontend in a second terminal:
+- Code search and symbol lookup helped trace the recursive JSON viewer. Manual expansion and collapse checks informed the refactor in `JsonTree.jsx`.
+- Code search and call hierarchy helped trace replay from route to service. The author tested blocked destinations and forwarding with curl and automated checks.
+- Code search and file reading informed the replay tests. The current `server/tests/replay.test.js` mocks DNS and Node HTTP transport.
+- Reference lookup and diff review helped investigate live disconnections. The author observed heartbeat behavior in a browser. Today the server sends heartbeats and the browser hook handles reconnects.
 
-```bash
-cd client
-npm run dev
-```
-
-Open `http://localhost:5173` in your browser.
-
-To build the client for production:
-
-```bash
-cd client
-npm run build
-```
-
-## Demonstration & Screenshots
-
-### Webhook Workspace Dashboard & KPI Overview
-![Webhook Workspace Dashboard](docs/dashboard.jpg)
-
-### Multi-Endpoint Management & Workflow Guide
-![Multi-Endpoint Management](docs/endpoints-grid.jpg)
-
-### Live SSE Request Inspector & Collapsible JSON Viewer
-![Live SSE Request Inspector](docs/endpoint-inspector.jpg)
-
-### Endpoint Empty State & One-Click Test Playground
-![Endpoint Empty State](docs/endpoint-empty-state.png)
-
-### Quick CLI Demonstration
-
-1. Create an endpoint:
-   ```bash
-   curl -X POST http://localhost:4000/api/endpoints \
-     -H "x-owner-id: demo-owner" \
-     -H "Content-Type: application/json" \
-     -d '{"name":"Demo Webhook"}'
-   ```
-2. Listen to the live SSE stream:
-   ```bash
-   curl -N "http://localhost:4000/api/endpoints/<endpoint_id>/stream?ownerId=demo-owner"
-   ```
-3. Send a webhook payload and observe the `event: capture` frame arrive immediately:
-   ```bash
-   curl -X POST "http://localhost:4000/hook/<token>?source=cli" \
-     -H "Content-Type: application/json" \
-     -d '{"event":"invoice.paid","amount":42}'
-   ```
-
-## AI Development Experience (Code0)
-
-1. **Task 1 — Refactor JSON Tree Viewer Component**
-   - **How Code0 helped**: Used `code0__search_code` to locate `JsonTree.jsx` and its dependent utilities, then `code0__find_symbol` to trace the `expandNode` function. Verified that the refactored component correctly handles deep nesting and preserves raw payload display.
-   - **What you independently verified**: Ran the app locally, manually expanded/collapsed nodes, and confirmed the UI matched the design spec.
-   - **Final outcome**: Component now renders a collapsible JSON tree with proper indentation and expand/collapse behavior, fully meeting the UI requirements.
-
-2. **Task 2 — Implement SSRF-Protected Request Replay Endpoint**
-   - **How Code0 helped**: Leveraged `code0__search_code` to find the existing `/api/requests/:id/replay` route and its SSRF checks, then `code0__call_hierarchy` to map the call chain from the controller to the service layer. Added a new `replayService.js` with enhanced DNS pre-resolution and IP blocking logic.
-   - **What you independently verified**: Executed unit tests for the new service and performed manual curl tests, confirming that malicious IPs are rejected and the request is replayed with the correct method and headers.
-   - **Final outcome**: A new, secure replay endpoint (`POST /api/requests/:id/replay`) is functional, with SSRF protection and a 5 s timeout, and passes all related tests.
-
-3. **Task 3 — Add Unit Tests for New Replay Endpoint**
-   - **How Code0 helped**: Used `code0__search_code` to locate existing replay test files under `server/tests/`, then `code0__read_file` to examine the test structure and utilities. Created `replay.service.test.js` with mocked `fetch` and DNS resolution checks.
-   - **What you independently verified**: Ran `npm test` and observed the new test suite passing, achieving 100 % coverage for the replay endpoint logic.
-   - **Final outcome**: Comprehensive unit tests now validate the SSRF protection and replay flow, and the test coverage report reflects the added coverage.
-
-4. **Task 4 — Debug Live SSE Stream Disconnection Issue**
-   - **How Code0 helped**: Employed `code0__find_references` to trace all usages of `sseHub.publish`, discovered that the client reconnect logic was missing a heartbeat interval. Used `code0__git_diff` to compare the current stream implementation with the spec, pinpointing the missing `setInterval` for heartbeat handling.
-   - **What you independently verified**: Manually opened the SSE stream in a browser, sent a request, and observed that the connection stayed alive for the full 25 s heartbeat without dropping.
-   - **Final outcome**: The SSE stream now maintains a stable connection with proper heartbeat intervals, eliminating premature disconnections.
-
-## Running Tests
-
-```bash
-cd server
-npm test
-```
-
-By default, Jest uses `mongodb-memory-server`. If the host OS blocks spawning `mongod` (or if `TEST_MONGODB_URI` is set), `tests/globalSetup.js` falls back to `TEST_MONGODB_URI` or an isolated `hookscope_test` database on `MONGODB_URI`.
-
-## API Reference
-
-All `/api/endpoints*` and `/api/requests*` routes require the `x-owner-id` header (`GET /api/endpoints/:id/stream` also accepts `?ownerId=` for browser `EventSource`). Errors use `{ "error": { "code": "...", "message": "..." } }`.
-
-| Method | Path | Description |
-| --- | --- | --- |
-| `POST` | `/api/endpoints` | Create a new endpoint `{ "name": "..." }` (max 20 per `ownerId`) |
-| `GET` | `/api/endpoints` | List endpoints belonging to `ownerId` |
-| `DELETE` | `/api/endpoints/:id` | Delete an endpoint and all of its captured requests |
-| `GET` | `/api/endpoints/:id/requests` | Cursor-paginated captures (`?limit`, `?before`, `?method`, `?q`) |
-| `DELETE` | `/api/endpoints/:id/requests` | Clear all captured requests for an endpoint |
-| `GET` | `/api/endpoints/:id/stream` | SSE stream of new captures (`event: capture`, `25s` `: heartbeat`) |
-| `POST` | `/api/requests/:id/replay` | Replay a captured request to `{ "targetUrl": "..." }` (SSRF-protected, no redirects, 5s timeout) |
-| `ALL` | `/hook/:token` | Capture any HTTP request (`200 {"ok":true}`, `404` unknown token, `413` >1MB) |
-| `GET` | `/health` | Service and MongoDB readiness check (`200` connected, `503` disconnected) |
-
-## Known Limitations
-
-- **No authentication / browser-local identity**: Users are identified solely by a random `ownerId` UUID generated in the browser, stored in `localStorage`, and sent in `x-owner-id` (or `?ownerId=` on the SSE stream). Anyone who knows or guesses an `ownerId` string can access that owner's endpoints, and clearing browser storage disconnects the user from previously created endpoints.
-- **In-memory SSE hub (`sseHub`)**: Connected SSE subscribers are stored in process memory (`Map<endpointId, Set<res>>`), so live streaming only works within a single server instance without an external pub/sub broker (e.g., Redis).
-- **Retention & payload caps**: Captures expire automatically after 24 hours (MongoDB TTL index), at most 200 captures are retained per endpoint, and request bodies are capped at 1 MB and stored as UTF-8 strings.
-- **In-memory rate limiting**: `express-rate-limit` uses the default in-memory store, which resets on server restart and is scoped per server process.
+Codex assisted with the subsequent audit, implementation, tests, UI checks and documentation. Future work includes authenticated workspaces, durable event recovery across instances and byte-preserving binary storage.

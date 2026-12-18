@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createEndpoint, deleteEndpoint, getHookUrl, listEndpoints } from '../api/endpoints';
 
 const ENDPOINT_PRESETS = ['Stripe Billing', 'GitHub Webhooks', 'Shopify Orders', 'Auth Events'];
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
+  const [search, setSearch] = useState('');
   const [name, setName] = useState('');
   const [formError, setFormError] = useState('');
   const [copiedId, setCopiedId] = useState(null);
@@ -15,11 +17,13 @@ export default function DashboardPage() {
   const endpointsQuery = useQuery({
     queryKey: ['endpoints'],
     queryFn: listEndpoints,
+    refetchInterval: 30000,
   });
 
   const createMutation = useMutation({
     mutationFn: createEndpoint,
-    onSuccess: () => {
+    onSuccess: endpoint => {
+      navigate('/endpoints/' + endpoint._id);
       setName('');
       setFormError('');
       queryClient.invalidateQueries({ queryKey: ['endpoints'] });
@@ -63,6 +67,7 @@ export default function DashboardPage() {
   };
 
   const endpoints = endpointsQuery.data || [];
+  const visible = endpoints.filter(ep => ep.name.toLowerCase().includes(search.trim().toLowerCase()));
   const quotaPct = Math.min(100, Math.round((endpoints.length / 20) * 100));
 
   return (
@@ -71,7 +76,7 @@ export default function DashboardPage() {
         <div>
           <h1>Webhook Workspace</h1>
           <p className="muted-text">
-            Provision isolated capture URLs, inspect live payloads via SSE, and safely replay requests.
+            Capture webhooks in real time, compare retries and test how senders handle failures.
           </p>
         </div>
 
@@ -86,61 +91,10 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <section className="stats-strip">
-        <div className="stat-card">
-          <div className="stat-body">
-            <span className="stat-label">Active Endpoints</span>
-            <strong className="stat-value">{endpoints.length}</strong>
-            <span className="stat-sub">Scoped to current session</span>
-          </div>
-          <span className="stat-icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-            </svg>
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-body">
-            <span className="stat-label">Live Transport</span>
-            <strong className="stat-value">SSE Stream</strong>
-            <span className="stat-sub">25s keep-alive heartbeat</span>
-          </div>
-          <span className="stat-icon green" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-            </svg>
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-body">
-            <span className="stat-label">Retention Policy</span>
-            <strong className="stat-value">24h TTL</strong>
-            <span className="stat-sub">Latest 200 captures / bin</span>
-          </div>
-          <span className="stat-icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" />
-              <polyline points="12 6 12 12 16 14" />
-            </svg>
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-body">
-            <span className="stat-label">Ingress Protection</span>
-            <strong className="stat-value">1 MB · 60/m</strong>
-            <span className="stat-sub">Raw capture + SSRF replay</span>
-          </div>
-          <span className="stat-icon amber" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            </svg>
-          </span>
-        </div>
-      </section>
+      <div className="overview">
+        <span>{endpoints.reduce((sum, ep) => sum + (ep.activity?.count || 0), 0)} retained deliveries</span>
+        <span>24 hours · 200 per endpoint</span><span>1 MB per delivery</span>
+      </div>
 
       <section className="card create-card">
         <div className="create-header">
@@ -192,11 +146,13 @@ export default function DashboardPage() {
       <section className="endpoints-section">
         <div className="section-heading-row">
           <h2>Your Endpoints ({endpoints.length})</h2>
-          <span className="subtle-text">Sorted newest first</span>
+          <span className="subtle-text">Newest first</span>
         </div>
 
+        <input type="search" aria-label="Search endpoints" placeholder="Find an endpoint…" value={search} onChange={e => setSearch(e.target.value)} />
+        {deleteMutation.error && <p role="alert">{deleteMutation.error.message}</p>}
         {endpointsQuery.isLoading ? (
-          <div className="state-box">Loading endpoints...</div>
+          <div className="state-box skeleton">Loading endpoints...</div>
         ) : endpointsQuery.isError ? (
           <div className="state-box state-error">
             <p>{endpointsQuery.error?.message || 'Failed to load endpoints.'}</p>
@@ -214,7 +170,8 @@ export default function DashboardPage() {
           </div>
         ) : (
           <div className="endpoint-grid">
-            {endpoints.map((ep) => {
+            {!visible.length && <p>No endpoints match your search.</p>}
+            {visible.map((ep) => {
               const hookUrl = getHookUrl(ep.token);
               const isConfirming = confirmDeleteId === ep._id;
 
@@ -249,8 +206,8 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="endpoint-card-meta">
-                    <span>Accepts ALL methods</span>
-                    <span>JSON · Form · Text · Binary</span>
+                    <span>{ep.activity?.count || 0} retained</span>
+                    <span>{ep.activity?.last ? 'Last ' + new Date(ep.activity.last).toLocaleString() : 'Awaiting first delivery'}</span>
                   </div>
 
                   <div className="endpoint-card-actions">
@@ -306,14 +263,14 @@ export default function DashboardPage() {
           <span className="step-num">2</span>
           <div>
             <h3>Stream Live Over SSE</h3>
-            <p className="subtle-text">Raw payloads up to 1 MB arrive instantly with zero page refreshes.</p>
+            <p className="subtle-text">Send an example from Playground and watch it arrive in the feed.</p>
           </div>
         </div>
         <div className="workflow-step">
           <span className="step-num">3</span>
           <div>
             <h3>Filter &amp; Replay Safely</h3>
-            <p className="subtle-text">Search headers/bodies and forward requests with DNS-pinned SSRF protection.</p>
+            <p className="subtle-text">Select two deliveries to compare changes or replay a synthetic payload.</p>
           </div>
         </div>
       </section>

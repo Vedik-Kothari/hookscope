@@ -28,7 +28,7 @@ function errorHandler(err, req, res, _next) {
     return res.status(413).json({
       error: {
         code: 'PAYLOAD_TOO_LARGE',
-        message: 'Request payload exceeds 1MB limit',
+        message: req.originalUrl.startsWith('/api/') ? 'API payload exceeds 100KB limit' : 'Request payload exceeds 1MB limit',
       },
     });
   }
@@ -40,6 +40,10 @@ function errorHandler(err, req, res, _next) {
         message: 'Malformed JSON request body',
       },
     });
+  }
+
+  if (err.status === 415) {
+    return res.status(415).json({ error: { code: 'UNSUPPORTED_ENCODING', message: 'Send uncompressed data' } });
   }
 
   if (err.name === 'CastError') {
@@ -55,7 +59,7 @@ function errorHandler(err, req, res, _next) {
     return res.status(400).json({
       error: {
         code: 'VALIDATION_ERROR',
-        message: err.message,
+        message: 'Invalid record',
       },
     });
   }
@@ -70,7 +74,7 @@ function errorHandler(err, req, res, _next) {
   }
 
   if (env.nodeEnv !== 'test') {
-    console.error(err);
+    console.error('Request failed', err.name);
   }
 
   return res.status(500).json({

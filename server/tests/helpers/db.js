@@ -3,11 +3,9 @@ const Endpoint = require('../../src/models/Endpoint');
 const CapturedRequest = require('../../src/models/CapturedRequest');
 
 async function connectTestDb() {
-  const options = { family: 4 };
-  if (process.env.TEST_MONGODB_DBNAME) {
-    options.dbName = process.env.TEST_MONGODB_DBNAME;
-  }
-  await mongoose.connect(process.env.TEST_MONGODB_URI, options);
+  const dbName = process.env.TEST_MONGODB_DBNAME;
+  if (!/^hookscope_test_[a-f0-9]{32}$/.test(dbName)) throw new Error('Unsafe test database');
+  await mongoose.connect(process.env.TEST_MONGODB_URI, { family: 4, dbName });
 }
 
 async function clearTestDb() {

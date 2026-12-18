@@ -7,7 +7,7 @@ const router = express.Router();
 router.all(
   '/:token',
   hookLimiter,
-  express.raw({ type: '*/*', limit: '1mb' }),
+  express.raw({ type: () => true, inflate: false, limit: '1mb' }),
   captureController.capture
 );
 

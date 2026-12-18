@@ -1,3 +1,5 @@
+const { createHash } = require('node:crypto');
+const { verifySignature } = require('./signatures');
 const mongoose = require('mongoose');
 const Endpoint = require('../models/Endpoint');
 const CapturedRequest = require('../models/CapturedRequest');
@@ -19,7 +21,20 @@ function tryParseJson(rawText, contentType) {
   }
 
   try {
-    return JSON.parse(rawText);
+    const parsed = JSON.parse(rawText);
+    // Deeply nested structures can exceed BSON limits. Keep the original text in that case.
+    const pending = [[parsed, 0]];
+    while (pending.length) {
+      const [value, depth] = pending.pop();
+      if (depth > 80) return undefined;
+      if (value && typeof value === 'object') {
+        for (const key of Object.keys(value)) {
+          if (key.includes('\0')) return undefined;
+          pending.push([value[key], depth + 1]);
+        }
+      }
+    }
+    return parsed;
   } catch {
     return undefined;
   }
@@ -31,7 +46,8 @@ function escapeRegex(str) {
 
 function buildCursorCondition(before) {
   if (before.includes('|')) {
-    const [isoStr, idStr] = before.split('|');
+    const [isoStr, idStr, extra] = before.split('|');
+    if (extra !== undefined) throw new AppError(400, 'INVALID_CURSOR', 'Invalid before cursor');
     const date = new Date(isoStr);
     if (!Number.isNaN(date.getTime()) && mongoose.Types.ObjectId.isValid(idStr)) {
       const oid = new mongoose.Types.ObjectId(idStr);
@@ -58,7 +74,7 @@ function buildCursorCondition(before) {
 }
 
 async function captureRequest(token, req) {
-  const endpoint = await Endpoint.findOne({ token }).lean();
+  const endpoint = await Endpoint.findOne({ token }).select('+encryptedSecret').lean();
   if (!endpoint) {
     throw new AppError(404, 'NOT_FOUND', 'Endpoint not found');
   }
@@ -68,7 +84,18 @@ async function captureRequest(token, req) {
   const contentType = req.get('content-type') || '';
   const bodyParsed = tryParseJson(rawBody, contentType);
 
+  const response = endpoint.response || { status: 200, delayMs: 0, type: 'json', body: '{"ok":true}' };
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([req.method, req.originalUrl.split('?').slice(1).join('?')]))
+    .update(rawBuffer).digest('hex');
+  const previous = await CapturedRequest.findOne({ endpointId: endpoint._id, fingerprint })
+    .sort({ createdAt: -1, _id: -1 }).select('_id').lean();
   const docData = {
+    fingerprint,
+    duplicateOf: previous?._id,
+    signature: verifySignature(endpoint, req, rawBuffer),
+    responseStatus: response.status,
+    delayMs: response.delayMs,
     endpointId: endpoint._id,
     method: req.method,
     path: req.originalUrl.split('?')[0],
@@ -97,10 +124,14 @@ async function captureRequest(token, req) {
     await CapturedRequest.deleteMany({ _id: { $in: stale.map((doc) => doc._id) } });
   }
 
+  if (!await Endpoint.exists({ _id: endpoint._id })) {
+    await CapturedRequest.deleteOne({ _id: captured._id });
+    throw new AppError(404, 'NOT_FOUND', 'Endpoint deleted');
+  }
   const capturedObj = captured.toObject();
   sseHub.publish(endpoint._id.toString(), capturedObj);
 
-  return capturedObj;
+  return response;
 }
 
 async function listCaptures(endpointId, ownerId, { limit = 50, before, method, q } = {}) {
@@ -130,7 +161,7 @@ async function listCaptures(endpointId, ownerId, { limit = 50, before, method, q
 
   const filter = andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 
-  const rows = await CapturedRequest.find(filter)
+  const rows = await CapturedRequest.find(filter).select('+replays')
     .sort({ createdAt: -1, _id: -1 })
     .limit(limit + 1)
     .lean();
@@ -151,7 +182,28 @@ async function clearCaptures(endpointId, ownerId) {
   return { ok: true, deletedCount: result.deletedCount };
 }
 
+async function analytics(id, ownerId) {
+  const ep = await assertOwnership(id, ownerId);
+  const rows = await CapturedRequest.find({ endpointId: ep._id })
+    .select('createdAt method size duplicateOf signature responseStatus replays.outcome').lean();
+  const result = { total: rows.length, duplicates: 0, methods: {}, signatures: {}, statuses: {}, hours: {}, replays: {} };
+  const increment = (group, key) => { group[key] = (group[key] || 0) + 1; };
+  let bytes = 0;
+  for (const row of rows) {
+    bytes += row.size;
+    if (row.duplicateOf) result.duplicates++;
+    increment(result.methods, row.method);
+    increment(result.signatures, row.signature || 'Not configured');
+    increment(result.statuses, row.responseStatus || 200);
+    increment(result.hours, row.createdAt.toISOString().slice(0, 13));
+    for (const attempt of row.replays || []) increment(result.replays, attempt.outcome);
+  }
+  result.average = rows.length ? Math.round(bytes / rows.length) : 0;
+  return result;
+}
+
 module.exports = {
+  analytics,
   MAX_CAPTURES_PER_ENDPOINT,
   captureRequest,
   listCaptures,

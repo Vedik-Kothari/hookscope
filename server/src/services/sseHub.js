@@ -7,6 +7,7 @@ class SseHub {
 
   subscribe(endpointId, req, res) {
     const key = String(endpointId);
+    if (res.destroyed) return;
     if (!this.clients.has(key)) {
       this.clients.set(key, new Set());
     }
@@ -41,6 +42,7 @@ class SseHub {
       }
     };
 
+    res.on('error', cleanup);
     req.on('close', cleanup);
     res.on('close', cleanup);
 
@@ -57,9 +59,13 @@ class SseHub {
     const frame = `id: ${capture._id}\nevent: capture\ndata: ${JSON.stringify(capture)}\n\n`;
     for (const res of Array.from(subscribers)) {
       try {
+        if (res.writableLength > 2 * 1024 * 1024) {
+          res.destroy();
+          continue;
+        }
         res.write(frame);
       } catch {
-        subscribers.delete(res);
+        res.destroy();
       }
     }
 
@@ -71,6 +77,13 @@ class SseHub {
   getClientCount(endpointId) {
     const set = this.clients.get(String(endpointId));
     return set ? set.size : 0;
+  }
+
+  closeEndpoint(endpointId) {
+    const subscribers = this.clients.get(String(endpointId));
+    if (!subscribers) return;
+    for (const res of subscribers) res.end();
+    this.clients.delete(String(endpointId));
   }
 
   closeAll() {
