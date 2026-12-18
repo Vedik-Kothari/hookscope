@@ -1,3 +1,5 @@
+import { protect, download, curl } from '../inspect';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { replayRequest } from '../api/endpoints';
@@ -46,7 +48,11 @@ const REPLAY_PRESETS = [
   { label: 'Test Metadata SSRF (169.254.169.254)', url: 'http://169.254.169.254/latest/meta-data' },
 ];
 
-export default function RequestDetail({ request }) {
+export default function RequestDetail({ request: original, onSelect }) {
+  const cache = useQueryClient();
+  const [reveal, setReveal] = useState(false);
+  const safe = original && protect(original);
+  const request = reveal || !original ? original : { ...original, ...safe, path: original.path };
   const [activeTab, setActiveTab] = useState('all');
   const [bodyMode, setBodyMode] = useState('tree');
   const [copiedTarget, setCopiedTarget] = useState(null);
@@ -61,6 +67,10 @@ export default function RequestDetail({ request }) {
 
   const replayMutation = useMutation({
     mutationFn: ({ id, url }) => replayRequest(id, url),
+    onSettled: () => {
+      cache.invalidateQueries({ queryKey: ['captures', original.endpointId] });
+      cache.invalidateQueries({ queryKey: ['analytics', original.endpointId] });
+    },
     onSuccess: (data) => {
       setReplayError('');
       setReplayResult(data);
@@ -87,6 +97,7 @@ export default function RequestDetail({ request }) {
       return;
     }
     setReplayError('');
+    if (!window.confirm('Send the original body to ' + trimmed + '? Check for private data first. Display masking does not change the original.')) return;
     replayMutation.mutate({ id: request._id, url: trimmed });
   };
 
@@ -101,13 +112,13 @@ export default function RequestDetail({ request }) {
       setCopiedTarget(target);
       setTimeout(() => setCopiedTarget((prev) => (prev === target ? null : prev)), 1500);
     } catch {
-      // Clipboard unavailable
+      setCopiedTarget('failed');
     }
   };
 
   const bodyTextForCopy = hasParsedJson && bodyMode !== 'raw'
-    ? JSON.stringify(request.bodyParsed, null, 2)
-    : request.body || '';
+    ? JSON.stringify(safe.bodyParsed, null, 2)
+    : safe.body || '';
 
   const showBody = activeTab === 'all' || activeTab === 'body';
   const showQuery = activeTab === 'all' || activeTab === 'query';
@@ -140,11 +151,19 @@ export default function RequestDetail({ request }) {
         </div>
       </div>
 
-      <div className="inspector-tabs" role="tablist" aria-label="Request inspector sections">
+      <div className="fields utilities">
+        <span>{request.signature || 'Not configured'} · HTTP {request.responseStatus || 200} · {request.delayMs || 0} ms configured</span>
+        {request.duplicateOf && <button className="btn btn-secondary btn-xs" onClick={() => onSelect(request.duplicateOf)}>Potential duplicate of {request.duplicateOf.slice(-8)}</button>}
+        <button className="btn btn-secondary btn-xs" onClick={() => setReveal(!reveal)}>{reveal ? 'Mask values' : 'Reveal values'}</button>
+        <button className="btn btn-secondary btn-xs" onClick={() => copyText('curl', curl(original))}>{copiedTarget === 'curl' ? 'Copied' : 'Copy safe cURL'}</button>
+        <button className="btn btn-secondary btn-xs" onClick={() => download([original])}>Export JSON</button>
+        <small>Common secrets masked on copy and export. Originals stored. Check free text before sharing.</small>
+        {copiedTarget === 'failed' && <span role="alert">Clipboard unavailable</span>}
+      </div>
+      <div className="inspector-tabs" role="group" aria-label="Request inspector sections">
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'all'}
+          aria-pressed={activeTab === 'all'}
           className={`inspector-tab ${activeTab === 'all' ? 'active' : ''}`}
           onClick={() => setActiveTab('all')}
         >
@@ -152,8 +171,7 @@ export default function RequestDetail({ request }) {
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'body'}
+          aria-pressed={activeTab === 'body'}
           className={`inspector-tab ${activeTab === 'body' ? 'active' : ''}`}
           onClick={() => setActiveTab('body')}
         >
@@ -161,8 +179,7 @@ export default function RequestDetail({ request }) {
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'headers'}
+          aria-pressed={activeTab === 'headers'}
           className={`inspector-tab ${activeTab === 'headers' ? 'active' : ''}`}
           onClick={() => setActiveTab('headers')}
         >
@@ -170,8 +187,7 @@ export default function RequestDetail({ request }) {
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'query'}
+          aria-pressed={activeTab === 'query'}
           className={`inspector-tab ${activeTab === 'query' ? 'active' : ''}`}
           onClick={() => setActiveTab('query')}
         >
@@ -179,8 +195,7 @@ export default function RequestDetail({ request }) {
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'replay'}
+          aria-pressed={activeTab === 'replay'}
           className={`inspector-tab ${activeTab === 'replay' ? 'active' : ''}`}
           onClick={() => setActiveTab('replay')}
         >
@@ -262,6 +277,7 @@ export default function RequestDetail({ request }) {
             <h3>Replay Request</h3>
             <span className="subtle-text">SSRF-protected · DNS pinned · No redirects · 5s timeout</span>
           </div>
+          <p className="subtle-text">Public HTTP(S) on default ports only. No query, credentials or redirects. Review the original body before sending.</p>
           <form className="replay-form" onSubmit={handleReplay}>
             <input
               type="text"
@@ -296,6 +312,13 @@ export default function RequestDetail({ request }) {
             ))}
           </div>
 
+          {request.replays?.length > 0 && <div className="history">
+            <h3>Recent attempts</h3>
+            {[...request.replays].reverse().map((item, i) => <details key={i}>
+              <summary>{new Date(item.at).toLocaleString()} · {item.method} {item.target} · {item.status || item.error} · {item.outcome} · {item.durationMs} ms</summary>
+              <pre className="raw-body">{item.preview || 'No preview'}</pre>
+            </details>)}
+          </div>}
           {replayError && <p className="error-text">{replayError}</p>}
           {replayResult && (
             <div className="replay-result">
@@ -303,6 +326,7 @@ export default function RequestDetail({ request }) {
                 <span className={`status-pill mono ${getStatusClass(replayResult.status)}`}>
                   {replayResult.status} {replayResult.statusText}
                 </span>
+                <span className="muted-text mono">{replayResult.targetUrl}</span>
                 <span className="muted-text mono">{replayResult.durationMs} ms</span>
               </div>
               {replayResult.body && (

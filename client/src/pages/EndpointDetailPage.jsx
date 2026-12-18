@@ -13,6 +13,12 @@ import { useCaptureStream } from '../hooks/useCaptureStream';
 import MethodBadge from '../components/MethodBadge';
 import RequestDetail from '../components/RequestDetail';
 
+import Analytics from '../components/Analytics';
+import Settings from '../components/Settings';
+import Playground from '../components/Playground';
+import Comparison from '../components/Comparison';
+import { download, protect } from '../inspect';
+
 const METHOD_PILLS = ['', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 function matchesFilters(reqItem, method, q) {
@@ -55,7 +61,18 @@ export default function EndpointDetailPage() {
   const [methodFilter, setMethodFilter] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
-  const [liveCaptures, setLiveCaptures] = useState([]);
+  useEffect(() => {
+    function shortcut(e) {
+      if (e.key === '/' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.target.matches('input, textarea, select')) {
+        e.preventDefault();
+        document.getElementById('capture-search')?.focus();
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
+  const [panel, setPanel] = useState('Feed');
+  const [checked, setChecked] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [copiedTarget, setCopiedTarget] = useState(null);
   const [presetKey, setPresetKey] = useState('invoice');
@@ -68,7 +85,8 @@ export default function EndpointDetailPage() {
   }, [searchInput]);
 
   useEffect(() => {
-    setLiveCaptures([]);
+    setPanel('Feed');
+    setChecked([]);
     setSelectedId(null);
     setConfirmDelete(false);
     setTestError('');
@@ -85,25 +103,43 @@ export default function EndpointDetailPage() {
         q: debouncedQ || undefined,
       }),
     initialPageParam: undefined,
+    refetchInterval: 60000,
+    gcTime: 30000,
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
   });
 
+  const [loadedEndpoint, setLoadedEndpoint] = useState(null);
+  useEffect(() => {
+    if (capturesQuery.isSuccess) setLoadedEndpoint(id);
+  }, [id, capturesQuery.isSuccess]);
+
   const handleSseCapture = useCallback((capture) => {
-    setLiveCaptures((prev) => {
-      if (prev.some((item) => item._id === capture._id)) {
-        return prev;
+    // Keep a single source of truth so refetches can evict expired or cleared rows.
+    if (matchesFilters(capture, methodFilter, debouncedQ)) {
+      const queryKey = ['captures', id, { method: methodFilter, q: debouncedQ }];
+      // A GET started before this event could otherwise replace it with an older snapshot.
+      if (queryClient.isFetching({ queryKey })) {
+        queryClient.cancelQueries({ queryKey });
+        queryClient.invalidateQueries({ queryKey });
       }
-      return [capture, ...prev].slice(0, 200);
-    });
-  }, []);
+      queryClient.setQueryData(queryKey, old => {
+        if (!old || old.pages.some(page => page.requests.some(row => row._id === capture._id))) return old;
+        const [first, ...rest] = old.pages;
+        return { ...old, pages: [{ ...first, requests: [capture, ...first.requests].slice(0, 200) }, ...rest] };
+      });
+    }
+    queryClient.invalidateQueries({ queryKey: ['analytics', id] });
+  }, [queryClient, id, methodFilter, debouncedQ]);
 
   const handleSseReconnect = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['analytics', id] });
     queryClient.invalidateQueries({ queryKey: ['captures', id] });
+    queryClient.invalidateQueries({ queryKey: ['endpoints'] });
   }, [id, queryClient]);
 
   const streamStatus = useCaptureStream({
     endpointId: id,
-    enabled: !capturesQuery.isError,
+    enabled: loadedEndpoint === id && !capturesQuery.isError,
     onCapture: handleSseCapture,
     onReconnect: handleSseReconnect,
   });
@@ -117,7 +153,9 @@ export default function EndpointDetailPage() {
   const clearMutation = useMutation({
     mutationFn: () => clearCaptures(id),
     onSuccess: () => {
-      setLiveCaptures([]);
+      setChecked([]);
+      setPanel('Feed');
+      queryClient.invalidateQueries({ queryKey: ['analytics', id] });
       setSelectedId(null);
       queryClient.invalidateQueries({ queryKey: ['captures', id] });
     },
@@ -137,13 +175,6 @@ export default function EndpointDetailPage() {
     const seen = new Set();
     const merged = [];
 
-    for (const item of liveCaptures) {
-      if (!seen.has(item._id) && matchesFilters(item, methodFilter, debouncedQ)) {
-        seen.add(item._id);
-        merged.push(item);
-      }
-    }
-
     const pages = capturesQuery.data?.pages || [];
     for (const page of pages) {
       for (const item of page.requests || []) {
@@ -154,8 +185,17 @@ export default function EndpointDetailPage() {
       }
     }
 
-    return merged;
-  }, [liveCaptures, capturesQuery.data, methodFilter, debouncedQ]);
+    return merged.sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b._id.localeCompare(a._id)).slice(0, 200);
+  }, [capturesQuery.data]);
+
+  const selected = checked.map(key => requests.find(row => row._id === key)).filter(Boolean);
+  function toggle(key) {
+    setChecked(checked.includes(key) ? checked.filter(item => item !== key) : [...checked, key]);
+  }
+  function selectPrevious(key) {
+    if (requests.some(row => row._id === key)) setSelectedId(key);
+    else window.alert('Load older deliveries or clear filters. This match may have expired.');
+  }
 
   const telemetry = useMemo(() => {
     const totalBytes = requests.reduce((sum, r) => sum + (r.size || 0), 0);
@@ -196,7 +236,7 @@ export default function EndpointDetailPage() {
   if (capturesQuery.isLoading) {
     return (
       <div className="page-container">
-        <div className="state-box">Loading endpoint captures...</div>
+        <div className="state-box skeleton">Loading endpoint captures...</div>
       </div>
     );
   }
@@ -268,7 +308,7 @@ export default function EndpointDetailPage() {
             type="button"
             className="btn btn-secondary btn-sm"
             disabled={clearMutation.isPending || requests.length === 0}
-            onClick={() => clearMutation.mutate()}
+            onClick={() => window.confirm('Clear every capture, including filtered results and replay history?') && clearMutation.mutate()}
           >
             {clearMutation.isPending ? 'Clearing...' : 'Clear'}
           </button>
@@ -305,6 +345,8 @@ export default function EndpointDetailPage() {
 
       {testError && <p className="error-text">{testError}</p>}
 
+      {(clearMutation.error || deleteMutation.error) && <p role="alert">{(clearMutation.error || deleteMutation.error).message}</p>}
+      {testMutation.data && <span role="status">Last quick test · HTTP {testMutation.data.status} · {testMutation.data.ms} ms</span>}
       <section className="hook-info-grid">
         <div className="hook-box">
           <div className="hook-box-head">
@@ -335,24 +377,25 @@ export default function EndpointDetailPage() {
         </div>
       </section>
 
-      <section className="telemetry-bar" aria-label="Capture telemetry">
-        <div className="telemetry-item">
-          <span>Visible Captures</span>
-          <strong>{telemetry.count}</strong>
-        </div>
-        <div className="telemetry-item">
-          <span>Total Payload</span>
-          <strong>{telemetry.totalBytes}</strong>
-        </div>
-        <div className="telemetry-item">
-          <span>Methods Seen</span>
-          <strong>{telemetry.uniqueMethods}</strong>
-        </div>
-        <div className="telemetry-item">
-          <span>Latest Event</span>
-          <strong>{telemetry.latest}</strong>
-        </div>
-      </section>
+      <div className="fields tools" aria-label="Endpoint tools">
+        {['Feed', 'Playground', 'Response', 'Analytics', 'Compare'].map(name =>
+          <button key={name} aria-pressed={panel === name} className={'inspector-tab ' + (panel === name ? 'active' : '')}
+            onClick={() => setPanel(name)}>{name}</button>)}
+        <span className="subtle-text">HTTP {endpoint.response?.status || 200} · {endpoint.response?.delayMs || 0} ms</span>
+      </div>
+      <div hidden={panel !== 'Playground'}><Playground key={id} token={endpoint.token} /></div>
+      {panel === 'Response' && <Settings endpoint={endpoint} />}
+      {panel === 'Analytics' && <Analytics id={id} />}
+      {panel === 'Compare' && (selected.length === 2 ? <Comparison selected={selected} /> :
+        <p className="tool">Check two rows below to compare them in selection order.</p>)}
+      <div className="fields selection">
+        <small>{telemetry.count} visible · {telemetry.totalBytes} · {telemetry.uniqueMethods} methods · Latest {telemetry.latest}</small>
+        {checked.length > 0 && <>
+          <button className="btn btn-secondary btn-xs" disabled={selected.length !== 2} onClick={() => setPanel('Compare')}>Compare two</button>
+          <button className="btn btn-secondary btn-xs" disabled={!selected.length} onClick={() => download(selected)}>Export selected ({selected.length})</button>
+          <button className="btn btn-ghost btn-xs" onClick={() => setChecked([])}>Deselect</button>
+        </>}
+      </div>
 
       <section className="filter-bar">
         <div className="method-pills" role="group" aria-label="Filter by HTTP method">
@@ -370,9 +413,11 @@ export default function EndpointDetailPage() {
 
         <input
           type="search"
+          id="capture-search"
+          maxLength={200}
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
-          placeholder="Search path, JSON payload, or content-type..."
+          placeholder="Search path, body or type (/)"
           aria-label="Search captured requests"
         />
 
@@ -396,7 +441,7 @@ export default function EndpointDetailPage() {
             <p>No requests match the current filter.</p>
           ) : (
             <>
-              <p>Listening for incoming webhooks... Send any HTTP request to the capture URL above.</p>
+              <p>Send a sample below or open Playground to edit a payment, compare retries and simulate HTTP 500.</p>
               {endpoint && (
                 <button
                   type="button"
@@ -404,7 +449,7 @@ export default function EndpointDetailPage() {
                   disabled={testMutation.isPending}
                   onClick={() => testMutation.mutate({ token: endpoint.token, preset: presetKey })}
                 >
-                  {testMutation.isPending ? 'Sending...' : 'Send Sample Payload Now'}
+                  {testMutation.isPending ? 'Sending...' : 'Send sample now'}
                 </button>
               )}
             </>
@@ -422,7 +467,8 @@ export default function EndpointDetailPage() {
                 const isSelected = selectedRequest?._id === reqItem._id;
                 const queryKeys = Object.keys(reqItem.query || {});
                 return (
-                  <li key={reqItem._id}>
+                  <li key={reqItem._id} className="delivery">
+                    <input type="checkbox" aria-label={'Select ' + reqItem._id.slice(-8)} checked={checked.includes(reqItem._id)} onChange={() => toggle(reqItem._id)} />
                     <button
                       type="button"
                       className={`request-row ${isSelected ? 'selected' : ''}`}
@@ -444,11 +490,12 @@ export default function EndpointDetailPage() {
                         )}
                       </div>
                       {reqItem.body && (
-                        <div className="mono request-row-snippet">{reqItem.body}</div>
+                        <div className="mono request-row-snippet">{protect(reqItem).body.slice(0, 130)}</div>
                       )}
                       <div className="request-row-meta">
                         <span>{formatBytes(reqItem.size || 0)}</span>
-                        <span>{reqItem.contentType || 'no content-type'}</span>
+                        <span>HTTP {reqItem.responseStatus || 200}</span>
+                        {reqItem.duplicateOf && <span className="duplicate">Potential duplicate</span>}
                       </div>
                     </button>
                   </li>
@@ -471,7 +518,7 @@ export default function EndpointDetailPage() {
           </div>
 
           <div className="card request-detail-panel">
-            <RequestDetail request={selectedRequest} />
+            <RequestDetail key={selectedRequest?._id} request={selectedRequest} onSelect={selectPrevious} />
           </div>
         </div>
       )}

@@ -75,6 +75,7 @@ function JsonNode({ label, value, depth = 0, isLast = true, defaultDepth = 2, ex
           type="button"
           className="json-toggle"
           onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
           aria-label={expanded ? 'Collapse node' : 'Expand node'}
         >
           {expanded ? '▾' : '▸'}

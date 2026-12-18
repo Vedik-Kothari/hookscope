@@ -20,6 +20,15 @@ const endpointSchema = new mongoose.Schema(
       minlength: 1,
       maxlength: 60,
     },
+    response: {
+      status: { type: Number, default: 200 },
+      delayMs: { type: Number, default: 0 },
+      type: { type: String, default: 'json' },
+      body: { type: String, default: '{"ok":true}' },
+      headers: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    },
+    signatureHeader: String,
+    encryptedSecret: { type: String, select: false },
     createdAt: {
       type: Date,
       default: Date.now,

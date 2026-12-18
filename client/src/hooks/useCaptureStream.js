@@ -17,7 +17,6 @@ export function useCaptureStream({ endpointId, enabled = true, onCapture, onReco
     let es = null;
     let retryTimer = null;
     let closedByEffect = false;
-    let sawDisconnect = false;
 
     const connect = () => {
       if (closedByEffect) return;
@@ -27,14 +26,13 @@ export function useCaptureStream({ endpointId, enabled = true, onCapture, onReco
       es.onopen = () => {
         if (closedByEffect) return;
         setStatus('live');
-        if (sawDisconnect) {
-          sawDisconnect = false;
-          onReconnectRef.current?.();
-        }
+        // Close the gap between the initial GET and subscribing, including reconnects.
+        onReconnectRef.current?.();
       };
 
       es.addEventListener('capture', (event) => {
         try {
+          if (closedByEffect) return;
           const parsed = JSON.parse(event.data);
           onCaptureRef.current?.(parsed);
         } catch {
@@ -44,7 +42,6 @@ export function useCaptureStream({ endpointId, enabled = true, onCapture, onReco
 
       es.onerror = () => {
         if (closedByEffect) return;
-        sawDisconnect = true;
         setStatus('reconnecting');
 
         // Re-open explicitly if the browser permanently closed the stream (e.g. 5xx/network loss)

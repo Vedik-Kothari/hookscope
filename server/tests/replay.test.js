@@ -36,6 +36,8 @@ describe('Replay API & SSRF Protection', () => {
       .post(`/hook/${ep.token}`)
       .set('Content-Type', 'application/json')
       .set('X-Webhook-Signature', 'sig-123')
+      .set('Authorization', 'Bearer synthetic')
+      .set('Cookie', 'session=synthetic')
       .send('{"event":"payment.succeeded"}')
       .expect(200);
 
@@ -178,12 +180,49 @@ describe('Replay API & SSRF Protection', () => {
     expect(capturedOpts.method).toBe('POST');
     expect(capturedOpts.timeout).toBe(5000);
     expect(capturedOpts.headers.host).toBeUndefined();
-    expect(capturedOpts.headers['x-webhook-signature']).toBe('sig-123');
+    expect(capturedOpts.headers['x-webhook-signature']).toBeUndefined();
+    expect(capturedOpts.headers.authorization).toBeUndefined();
+    expect(capturedOpts.headers.cookie).toBeUndefined();
+    capturedOpts.lookup('webhooks.example.com', {}, (err, ip) => {
+      expect(ip).toBe('93.184.216.34');
+    });
     expect(writtenBody).toBe('{"event":"payment.succeeded"}');
 
     // Redirect is returned directly, not followed
     expect(res.body.replay.status).toBe(302);
     expect(res.body.replay.body).toBe('redirecting');
+  });
+
+  test('blocks mixed public/private DNS records before opening the target', async () => {
+    const captured = await createCapturedRequest();
+    jest.spyOn(dns, 'lookup').mockResolvedValueOnce([
+      { address: '93.184.216.34', family: 4 }, { address: '::1', family: 6 },
+    ]);
+    const result = await request(app).post('/api/requests/' + captured._id + '/replay')
+      .set('x-owner-id', ownerA).send({ targetUrl: 'https://mixed.example.org/hook' }).expect(400);
+    expect(result.body.error.code).toBe('SSRF_BLOCKED');
+  });
+
+  test('stops an oversized upstream response before it finishes', async () => {
+    const captured = await createCapturedRequest();
+    const original = http.request.bind(http);
+    const destroy = jest.fn();
+    jest.spyOn(http, 'request').mockImplementation((url, opts, callback) => {
+      if (!(url instanceof URL) || url.hostname !== '93.184.216.34') return original(url, opts, callback);
+      const req = new EventEmitter();
+      req.write = jest.fn();
+      req.destroy = destroy;
+      req.end = () => {
+        const res = new EventEmitter();
+        callback(res);
+        res.emit('data', Buffer.alloc(256 * 1024 + 1));
+      };
+      return req;
+    });
+    const result = await request(app).post('/api/requests/' + captured._id + '/replay')
+      .set('x-owner-id', ownerA).send({ targetUrl: 'http://93.184.216.34/sample' }).expect(502);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(result.body.error.code).toBe('REPLAY_TOO_LARGE');
   });
 
   test('returns 504 when target exceeds 5s timeout', async () => {

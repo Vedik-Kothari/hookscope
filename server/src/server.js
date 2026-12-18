@@ -22,6 +22,6 @@ async function start() {
 }
 
 start().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server. Check MongoDB settings.', err.name);
   process.exit(1);
 });
